@@ -2,13 +2,13 @@
  * Minimal vector/quaternion helpers shared by the server and the scene.
  *
  * Why this file exists instead of using each engine's own math library:
- * the track is authored once as euler angles in degrees, and both Rapier (server)
+ * the track is authored once as euler angles in degrees, and both cannon-es (server)
  * and Decentraland (client) have to turn those degrees into the *same* quaternion.
  * `quatFromEulerDegrees` is a literal port of `Quaternion.fromEulerDegrees` from
  * @dcl/ecs-math (Unity's yaw-pitch-roll order), so the collider the server
  * simulates and the box the client draws always line up.
  *
- * Note on handedness: Decentraland is left-handed and Rapier is right-handed, but
+ * Note on handedness: Decentraland is left-handed and cannon-es is right-handed, but
  * their rotation matrices are numerically identical for the same (x, y, z, w) and
  * the same euler order, and the whole world is authored in one shared numeric space.
  * So positions and quaternions travel over the wire unconverted.

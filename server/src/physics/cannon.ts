@@ -1,18 +1,16 @@
 /**
- * cannon-es backend, behind the same interface as the Rapier one.
+ * The physics engine: cannon-es, behind the `PhysicsWorld` / `Vehicle` seam.
  *
- * It exists for one reason: cannon-es is plain JavaScript, so it can also run inside the
- * Decentraland scene, where Rapier cannot (the runtime is QuickJS with no WebAssembly).
- * Client-side prediction means simulating the same thing on both sides, and that is only
- * possible with an engine that both sides can load. Nothing else about the game changes:
- * `car-sim.ts` talks to `Vehicle` and does not know which engine is underneath.
+ * cannon-es because it is plain JavaScript, so the same simulation can also run inside the
+ * Decentraland scene (QuickJS, no WebAssembly), which is what client-side prediction needs.
+ * `car-sim.ts` talks to `Vehicle` and never to cannon.
  *
- * Three things work differently here than in Rapier, and all three are handled rather than
- * worked around at the call site:
+ * What cannon does that the car's numbers do not expect, handled here rather than at the
+ * call site (more next to the code: damping, the engine's sign, the centre of mass, the
+ * tyres' side stiffness, the skid plate, the springs):
  *
  *  - **Forces are cleared every step.** Cannon zeroes `body.force` and `body.torque` after
- *    integrating, so a force applied once per tick is exactly a one-tick impulse. Rapier
- *    keeps them alive until reset, which is why its backend multiplies by `dt` by hand.
+ *    integrating, so a force applied once per tick is exactly a one-tick impulse.
  *  - **There is no per-body gravity scale.** The thrusters switch gravity off for a car,
  *    so it is emulated: the difference between the world's gravity and the car's share of
  *    it is applied as a force each tick.
@@ -32,7 +30,7 @@ import type { PhysicsWorld, Vehicle, WheelState } from './types'
 /**
  * Damping, translated.
  *
- * The car's damping numbers are rates per second, the way Rapier takes them: a value of
+ * The car's damping numbers are rates per second: a value of
  * 3.2 means the velocity decays by `e^-3.2` every second. Cannon instead multiplies the
  * velocity by `(1 - damping)^dt` each step and expects a fraction below one — handed 3.2
  * it computes `(-2.2)^(1/60)`, which is **NaN**, and from there the quaternion, the
@@ -311,8 +309,8 @@ class CannonVehicle implements Vehicle {
 
   setEngineForce(newtons: number): void {
     // Negated: cannon's raycast vehicle drives a wheel *backwards* along the chassis'
-    // forward axis for a positive engine force, the opposite of Rapier. Measured, not
-    // assumed — a positive force sent the car down the straight in reverse at 44 m/s
+    // forward axis for a positive engine force. Measured, not assumed — a positive force
+    // sent the car down the straight in reverse at 44 m/s
     // while `forwardSpeed()` reported it as going forwards, so nothing capped it.
     const per = -newtons / 4
     for (let i = 0; i < 4; i++) this.vehicle.applyEngineForce(per, i)

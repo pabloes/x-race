@@ -1,13 +1,13 @@
 # ELON RACE — Decentraland
 
-Carreras multijugador con **físicas autoritativas en servidor**: Rapier a paso fijo de 60 Hz
+Carreras multijugador con **físicas autoritativas en servidor**: cannon-es a paso fijo de 60 Hz
 en Node, instantáneas a 30 Hz por WebSocket, e interpolación en el cliente de Decentraland.
 El escenario tiene rampas, obstáculos que hay que sobrevolar, barra de carga y una
 **carrera por el techo boca abajo**, el truco que Tesla enseñó con el Roadster.
 
 ```
 shared/    protocolo, constantes y trazado: la única fuente de verdad para ambos lados
-server/    simulación autoritativa (Node + Rapier) + banco de pruebas y bots
+server/    simulación autoritativa (Node + cannon-es) + banco de pruebas y bots
 scene/     cliente Decentraland SDK7: solo dibuja lo que el servidor le dice
 ```
 
@@ -157,7 +157,7 @@ cualquiera que invada la trazada.
 
 El truco del Roadster está en la recta larga del este y funciona así: al entrar en la zona de
 inversión en el aire, el servidor ejecuta un giro guiado de 180° sobre el eje longitudinal y
-pone la escala de gravedad del coche a **−1**. Las ruedas del vehículo de Rapier trazan
+pone la escala de gravedad del coche a **−1**. Las ruedas del vehículo de cannon-es trazan
 rayos siguiendo el *eje «abajo» local del chasis*, así que boca abajo encuentran el techo
 sin ningún caso especial: el coche conduce pegado a la cara inferior de la losa, acelerando,
 y la sigue cuando esa losa desciende. Al salir de la zona la gravedad vuelve a +1 y un giro
@@ -220,26 +220,42 @@ ticks en el futuro y las tiraría.
 
 ## Motor de físicas
 
-Rapier (`@dimforge/rapier3d-compat`) con su `DynamicRayCastVehicleController`. La costura con
-el motor está en `server/src/physics/types.ts`: una interfaz pequeña (chasis, ruedas,
-fuerzas) que `rapier.ts` implementa y detrás de la cual cabe un backend de cannon-es sin
-tocar `car-sim.ts` ni `room.ts`.
+cannon-es con su `RaycastVehicle`. La costura con el motor está en
+`server/src/physics/types.ts`: una interfaz pequeña (chasis, ruedas, fuerzas) que
+`physics/cannon.ts` implementa; `car-sim.ts` y `room.ts` no saben qué motor hay debajo.
 
-**Rapier no puede correr en el cliente.** El runtime de escenas de Decentraland es QuickJS
-sin WebAssembly, y `rapier3d-compat` es WASM. Esa restricción es la que empuja a físicas en
-servidor, que de todos modos es lo que quieres para competir.
+**Por qué cannon-es.** Es JavaScript puro, así que la misma simulación puede correr también
+en la escena, donde el runtime es QuickJS sin WebAssembly. Eso es lo que hará falta para la
+predicción en cliente (`scene/src/spike-cannon.ts` es el punto de partida). Hoy el servidor
+sigue siendo la única autoridad y el cliente solo dibuja.
 
-Tres trampas que costaron depuración y están documentadas en el código:
+Trampas que costaron depuración y están documentadas en `cannon.ts`:
 
-1. **`RigidBodyDesc.setAdditionalMassProperties` se ignora** en silencio (0.14): el cuerpo
-   queda con masa 0 y masa inversa 0, así que las fuerzas no hacen nada. La masa va en el
-   collider con `ColliderDesc.setMassProperties`.
-2. **`RigidBody.addForce` es persistente** entre pasos, no se limpia cada tick. Llamarlo una
-   vez por tick lo integra: la carga aerodinámica crecía hasta cientos de kN, aplastaba la
-   suspensión y frenaba el coche en seco. Las fuerzas por tick se aplican como impulsos
-   (`fuerza × dt`), exacto con paso fijo.
-3. **`maxSuspensionTravel` corto** (0,18 m) clava el muelle contra el tope en cada bache y
-   el controlador inyecta energía: el coche salía disparado en recta llana.
+1. **La amortiguación no es una tasa.** Cannon multiplica la velocidad por
+   `(1 - damping)^dt` y espera una fracción menor que uno; los números del coche son tasas
+   por segundo, y con 3,2 calcula `(-2,2)^(1/60)`, que es NaN y se lleva el mundo entero. Se
+   convierten con `1 - e^-tasa`.
+2. **El motor empuja al revés**: una fuerza positiva mueve la rueda hacia atrás a lo largo del
+   eje delantero del chasis. Se niega.
+3. **No hay desplazamiento del centro de masas.** El origen del cuerpo es el centro de masas
+   y la caja cuelga 0,25 m por encima; las ruedas y la posición que se informa se refieren al
+   centro de la caja, o el coche iría 0,25 m más alto sobre sus ruedas.
+4. **Los rayos de las ruedas lo tocan todo y fallan desde dentro.** `world.rayTest` no
+   filtra y se salta las caras traseras: una rueda encontraba el techo de otro coche o el
+   canto de una barrera, y un rayo que empieza dentro de una caja (donde se solapan dos
+   cuerdas del sacacorchos) no encontraba nada. Los rayos solo ven la pista, y desde dentro
+   cuentan como contacto en el origen.
+5. **La rigidez lateral del neumático está fija a 1** en cannon-es, y el coche está afinado
+   a 0,3: es lo que lo hace derrapar. El vehículo es una subclase con el `updateFriction` de
+   cannon-es aplicando esa rigidez donde la aplica Bullet.
+6. **Sin CCD.** En el fondo del sacacorchos los muelles llegan al tope y la caja toca la
+   cuerda siguiente; con fricción, eso frenaba el coche de 40 m/s a 2. Los 20 cm de abajo de
+   la caja son una placa sin fricción; el resto conserva el agarre, así que un coche de techo
+   sigue frenando.
+7. **Los muelles son más blandos** con los mismos números: con una cuarta parte más de rigidez
+   el coche va a la misma altura en parado, a fondo y con turbo.
+
+Coste: con 4 coches, un tick cuesta unos 0,3 ms por coche en CITY y 0,23 en SKYLINE.
 
 ## Qué está verificado y qué no
 
@@ -250,7 +266,8 @@ Verificado automáticamente:
   14 a 30 m/s. La prueba del techo exige además **aterrizar sobre las ruedas**.
 - **Vuelta completa**: el piloto automático del banco de pruebas da 3 vueltas enteras
   pasando por los 8 controles, incluido el techo invertido.
-- **Rendimiento**: 0,06 ms por tick y coche. Un tick de 8 coches ocupa ~3 % de un núcleo.
+- **Rendimiento**: con 4 coches, 0,2 ms por tick y coche en CITY y 0,16 en SKYLINE (cannon-es
+  es JavaScript; el tope razonable es 0,5). Un tick de 8 coches ocupa ~10 % de un núcleo.
 - **Bucle del servidor**: 0 ticks perdidos en sesiones de minutos.
 - **Red**: 1000 instantáneas en 50 s por cliente (20 Hz exactos), separación media 50,0 ms,
   espera de entrada mediana 0 ticks, 4 clientes simultáneos.
@@ -278,7 +295,7 @@ que el del banco de pruebas offline. Es una limitación de ese piloto, no del ju
 
 ## Decisiones que conviene conocer
 
-- **Sin conversión de sistema de coordenadas.** Decentraland es zurdo y Rapier diestro, pero
+- **Sin conversión de sistema de coordenadas.** Decentraland es zurdo y cannon-es diestro, pero
   sus matrices de rotación son numéricamente idénticas para el mismo cuaternión y el mismo
   orden de Euler, y el mundo se define una sola vez en un espacio numérico común. Posiciones
   y cuaterniones viajan sin convertir. `shared/math.ts` incluye un port exacto de
@@ -367,7 +384,7 @@ HTTPS y el explorador no es excepción. El permiso `USE_WEBSOCKET` ya está en `
 `Dockerfile` y `captain-definition` están en la raíz del repo, no en `server/`, porque el
 servidor importa `shared/` y el contexto de build tiene que incluir ambos. La imagen compila
 en dos etapas: la primera comprueba tipos y empaqueta todo en un único ESM con esbuild, la
-segunda instala solo `ws` y Rapier. Al contenedor no llega ni el compilador ni el código
+segunda instala solo `ws` y cannon-es. Al contenedor no llega ni el compilador ni el código
 fuente; pesa unos 140 MB.
 
 1. Crea la app en CapRover (por ejemplo `roadster-server`). No necesita volumen persistente:
@@ -392,7 +409,7 @@ fuente; pesa unos 140 MB.
    `caprover deploy -b <rama>` es la otra vía, pero necesita que esto sea un repositorio git
    con remoto; mientras no lo sea, el tarball es el camino.
 4. Comprueba que vive: `curl https://roadster-server.TU-DOMINIO/health` devuelve
-   `{"ok":true,"engine":"rapier3d","players":0,"tick":…}`. El `HEALTHCHECK` de la imagen pega
+   `{"ok":true,"engine":"cannon-es","players":0,"tick":…}`. El `HEALTHCHECK` de la imagen pega
    a ese mismo endpoint cada 30 s y Swarm reinicia el contenedor si deja de responder.
 5. Apunta la escena ahí: `scene/src/config.ts` → `wss://roadster-server.TU-DOMINIO`, y vuelve
    a publicar la escena.

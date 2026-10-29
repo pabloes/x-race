@@ -112,11 +112,11 @@ try {
   expect('races without a circuit are CITY, and seed the book', names('city', 'lap', 'today', old), ['old'])
 
   console.log('page:')
-  const page = statsPage(stats, 'rapier3d', 1, 0, new URLSearchParams('track=city&range=week'))
+  const page = statsPage(stats, 'cannon-es', 1, 0, new URLSearchParams('track=city&range=week'))
   check('times read 0:24.21', page.includes('0:24.21'))
   check('the range and circuit links are there', page.includes('/stats?track=skyline&amp;range=week') && page.includes('ALL TIME'))
   check('boards for 1, 3 and 5 laps', ['1 lap<', '3 laps', '5 laps'].every((t) => page.includes(t)))
-  const defaults = statsPage(stats, 'rapier3d', 1, 0)
+  const defaults = statsPage(stats, 'cannon-es', 1, 0)
   check('no query: CITY, all time', defaults.includes('ancient'))
 } finally {
   rmSync(dir, { recursive: true, force: true })

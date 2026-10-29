@@ -1,9 +1,9 @@
 /**
  * The seam between the race simulation and whatever physics engine is underneath.
  *
- * Rapier is the default (see `rapier.ts`). The surface area is deliberately small —
- * a raycast-vehicle chassis plus force application — so a cannon-es backend can be
- * dropped in behind the same interface without touching `sim.ts` or `room.ts`.
+ * The engine is cannon-es (see `cannon.ts`). The surface area is deliberately small, a
+ * raycast-vehicle chassis plus force application, so `car-sim.ts` and `room.ts` never
+ * touch the engine and the same seam serves the scene when it simulates the car too.
  */
 
 import type { Quat, Vec3 } from '../../../shared/math'

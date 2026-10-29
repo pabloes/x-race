@@ -16,7 +16,7 @@ import { quatFromEulerDegrees, quatRotate, vlen, type Vec3 } from '../../shared/
 import { InputBit } from '../../shared/protocol'
 import { DEFAULT_TRACK, isTrackId, lineOffset, TRACK_IDS, trackById } from '../../shared/tracks'
 import { CarSim } from './car-sim'
-import { createWorld, initPhysics } from './physics'
+import { createWorld } from './physics'
 import { SCENARIOS, type Scenario } from './scenarios'
 
 const UP: Vec3 = { x: 0, y: 1, z: 0 }
@@ -188,7 +188,6 @@ function touches(b: (typeof BARRIERS)[number], p: Vec3): boolean {
 const landings = new Map<string, number>()
 
 async function main(): Promise<void> {
-  await initPhysics()
   let failures = 0
   let group = ''
   for (const s of SCENARIO_LIST) {

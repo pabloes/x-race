@@ -20,7 +20,7 @@ import { checkpointsOf, DEFAULT_TRACK, isTrackId, TRACK_IDS, trackById } from '.
 import { BOT_SKILLS, BotDriver } from './bot-driver'
 import { CarSim } from './car-sim'
 import { pointInBox } from './geometry'
-import { createWorld, initPhysics } from './physics'
+import { createWorld } from './physics'
 
 const UP: Vec3 = { x: 0, y: 1, z: 0 }
 const VERBOSE = process.env.VERBOSE === '1'
@@ -39,7 +39,6 @@ async function main(): Promise<void> {
   const seconds = untilLaps ? TRACK.laps * SECONDS_PER_LAP_CAP : Number(args[0])
   const carCount = Number(args[1] ?? 1)
 
-  await initPhysics()
   const world = createWorld(TRACK)
   console.log(`engine: ${world.engineName}`)
   console.log(

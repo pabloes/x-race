@@ -11,7 +11,7 @@ import { createServer } from 'node:http'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { NET, TICK_MS } from '../../shared/constants'
 import { parseClientMessage, type ServerMessage } from '../../shared/protocol'
-import { engineName, initPhysics } from './physics'
+import { engineName } from './physics'
 import type { Connection } from './room'
 import { Rooms } from './rooms'
 import { Stats } from './stats'
@@ -22,8 +22,6 @@ const PORT = Number(process.env.PORT ?? NET.defaultPort)
 const MAX_CATCHUP_TICKS = 8
 
 async function main(): Promise<void> {
-  await initPhysics()
-
   const stats = new Stats()
   const rooms = new Rooms((record) => stats.recordRace(record))
   const started = performance.now()

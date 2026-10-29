@@ -1,7 +1,7 @@
 /**
  * Simulation, networking and vehicle constants.
  *
- * This file is imported by both the authoritative server (Node + Rapier) and the
+ * This file is imported by both the authoritative server (Node + cannon-es) and the
  * Decentraland scene, so every number here is part of the contract between them.
  */
 
@@ -41,9 +41,9 @@ export const INTERPOLATION_DELAY_MS = 100
  * and buys back 80 ms of response.
  *
  * This is not client-side prediction. Predicting properly means running the same vehicle
- * physics locally and reconciling, and the scene runtime is QuickJS with no WebAssembly,
- * so Rapier cannot run there at all. What is left is to stop rendering your own car
- * further in the past than necessary.
+ * physics locally and reconciling; the engine is plain JavaScript so the scene can run it,
+ * but that is still to be built (`scene/src/spike-cannon.ts` is where it starts). Until
+ * then, what is left is to stop rendering your own car further in the past than necessary.
  *
  * 25 ms rather than 40 now that the dead reckoning continues the car's rotation as well as
  * its position: the stutter that made a short delay expensive is gone, so the delay can
