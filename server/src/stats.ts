@@ -37,6 +37,12 @@ export type Participant = {
   score: number
   finished: boolean
   bot: boolean
+  /**
+   * The round trip the player's client reported during the race, in ms: the typical value
+   * (median) and the bad moments (95th percentile). Missing for bots and in races logged
+   * before it was recorded.
+   */
+  rtt?: { median: number; p95: number; samples: number }
 }
 
 export type RaceRecord = {

@@ -21,6 +21,29 @@ const PORT = Number(process.env.PORT ?? NET.defaultPort)
 /** Never run more than this many ticks in one catch-up pass. */
 const MAX_CATCHUP_TICKS = 8
 
+/**
+ * Simulated network, to feel a bad connection without leaving this machine: `LAG_MS` adds
+ * that much round trip to every connection (half each way) and `JITTER_MS` adds up to that
+ * much more per message, at random. Delivery stays in order, as on a real TCP socket, so a
+ * late message holds back the ones behind it the way a stall does. Off unless set.
+ */
+const LAG_MS = Number(process.env.LAG_MS ?? 0)
+const JITTER_MS = Number(process.env.JITTER_MS ?? 0)
+const SIMULATED_LAG = LAG_MS > 0 || JITTER_MS > 0
+
+/** One direction of one connection: runs `fn` after the simulated delay, never out of order. */
+function lagged(): (fn: () => void) => void {
+  let dueAt = 0
+  return (fn) => {
+    if (!SIMULATED_LAG) {
+      fn()
+      return
+    }
+    dueAt = Math.max(dueAt, performance.now() + LAG_MS / 2 + Math.random() * (JITTER_MS / 2))
+    setTimeout(fn, dueAt - performance.now())
+  }
+}
+
 async function main(): Promise<void> {
   const stats = new Stats()
   const rooms = new Rooms((record) => stats.recordRace(record))
@@ -40,7 +63,8 @@ async function main(): Promise<void> {
           players: rooms.playerCount,
           rooms: rooms.roomCount,
           tick: rooms.sharedTick,
-          uptimeMs: Math.round(now())
+          uptimeMs: Math.round(now()),
+          simulatedLag: SIMULATED_LAG ? { lagMs: LAG_MS, jitterMs: JITTER_MS } : undefined
         })
       )
       return
@@ -60,6 +84,7 @@ async function main(): Promise<void> {
   const wss = new WebSocketServer({ server: httpServer })
   httpServer.listen(PORT, () => {
     console.log(`[server] ${engineName()} physics on port ${PORT} — websocket + GET /health`)
+    if (SIMULATED_LAG) console.log(`[server] simulating ${LAG_MS} ms of round trip plus up to ${JITTER_MS} ms of jitter`)
   })
 
   wss.on('connection', (socket: WebSocket) => {
@@ -67,20 +92,26 @@ async function main(): Promise<void> {
     let inputPackets = 0
     let alive = true
     let lastSeen = now()
+    const inbound = lagged()
+    const outbound = lagged()
 
     const connection: Connection = {
       send(message: ServerMessage) {
-        if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(message))
+        // Serialised now, delivered later: a broadcast hands the same object to everyone
+        // and the room goes on mutating its state while a delayed copy waits.
+        const text = JSON.stringify(message)
+        outbound(() => {
+          if (socket.readyState === socket.OPEN) socket.send(text)
+        })
       },
       close(reason: string) {
         connection.send({ t: 'error', message: reason })
-        socket.close()
+        outbound(() => socket.close())
       }
     }
 
-    socket.on('message', (data) => {
-      lastSeen = now()
-      const message = parseClientMessage(data.toString())
+    const handle = (raw: string) => {
+      const message = parseClientMessage(raw)
       if (!message) return
 
       if (message.t === 'join') {
@@ -153,10 +184,21 @@ async function main(): Promise<void> {
           room.onVote(playerId, message.track)
           break
         case 'ping':
-          // Clock sync: echo the client's timestamp back with the server clock.
+          // Clock sync: echo the client's timestamp back with the server clock. The round
+          // trip the client measured last time rides along, for the stats page.
           connection.send({ t: 'pong', id: message.id, clientTime: message.clientTime, serverNow: now() })
+          room.onPing(playerId, message.rtt)
           break
       }
+    }
+
+    socket.on('message', (data) => {
+      lastSeen = now()
+      const raw = data.toString()
+      // A message still in flight when the socket drops must not act for a player who left.
+      inbound(() => {
+        if (alive) handle(raw)
+      })
     })
 
     // Liveness only: clients send inputs at 30 Hz, so silence means the socket is gone.

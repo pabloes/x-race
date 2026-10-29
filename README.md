@@ -59,6 +59,17 @@ Herramientas de desarrollo, sin explorador de por medio:
 npm run test:features    # 13 escenarios dirigidos: salto, propulsores, techo invertido
 npm run harness          # una vuelta completa con piloto automático y telemetría
 npm run bot -- 4 60      # 4 clientes headless contra el servidor, con métricas de red
+START=1 npm run bot -- 2 100   # y además corren carreras de una vuelta (salen en /stats)
+```
+
+**Lag simulado.** Para sentir una conexión mala sin salir de esta máquina, el servidor
+local admite `LAG_MS` (ida y vuelta que se añade a cada conexión, mitad en cada sentido) y
+`JITTER_MS` (hasta cuánto más, al azar, por mensaje). La entrega mantiene el orden, como un
+socket TCP real, así que un mensaje tardío retiene a los que vienen detrás, igual que un
+parón. Vale tanto para la preview como para los bots, y `/health` lo informa:
+
+```bash
+LAG_MS=150 JITTER_MS=60 npm run server
 ```
 
 ## El modelo de tiempo
@@ -339,6 +350,12 @@ Con eso el fichero se escribe tras cada carrera y se lee al arrancar. Sin volume
 
 El registro guarda las últimas 300 carreras; las más viejas se caen por el final.
 
+**Latencia.** Cada participante humano lleva su ping de la carrera: la mediana (lo típico) y
+el percentil 95 (los malos momentos) de los RTT que su cliente midió con los ping/pong de
+sincronización de reloj, uno cada 2 s desde la cuenta atrás. Lo mide el cliente, que ya lo
+necesita para adelantar sus entradas, y lo manda en cada `ping`; el servidor no lo verifica
+porque falsearlo no da nada.
+
 **Récords.** Encima del registro, una tabla por circuito e intervalo
 (`/stats?track=skyline&range=week`; `range` es `today`, `week`, `month`, `year` o `all`): mejor
 vuelta y mejor carrera por número de vueltas, top 10, un piloto por línea, sin bots. No salen
@@ -397,44 +414,48 @@ fuente; pesa unos 140 MB.
    - **Instance Count: 1**, y no lo subas. La simulación es autoritativa y está en memoria:
      dos instancias son dos carreras distintas detrás de la misma URL, y el balanceador
      repartiría a los jugadores entre ellas.
-3. Despliega desde la raíz del repo. La imagen la construye el servidor de CapRover, así
-   que aquí no hace falta Docker:
+3. Despliega desde la raíz del repo, en un terminal interactivo (la CLI se cae sin TTY). La
+   imagen la construye el servidor de CapRover, así que aquí no hace falta Docker:
 
    ```bash
    caprover login                 # una vez: URL de la máquina y contraseña
-   npm run pack:server            # deja caprover.tar en la raíz
-   caprover deploy -a roadster-server -t caprover.tar
+   npm run deploy:server:dev      # empaqueta y sube a elon-roadster-race-dev
+   npm run deploy:server:prod     # lo mismo a elon-roadster-race, la que juega el público
    ```
 
    `caprover deploy -b <rama>` es la otra vía, pero necesita que esto sea un repositorio git
    con remoto; mientras no lo sea, el tarball es el camino.
-4. Comprueba que vive: `curl https://roadster-server.TU-DOMINIO/health` devuelve
+4. Comprueba que vive: `curl https://elon-roadster-race-dev.zeroxwork.com/health` devuelve
    `{"ok":true,"engine":"cannon-es","players":0,"tick":…}`. El `HEALTHCHECK` de la imagen pega
    a ese mismo endpoint cada 30 s y Swarm reinicia el contenedor si deja de responder.
-5. Apunta la escena ahí: `scene/src/config.ts` → `wss://roadster-server.TU-DOMINIO`, y vuelve
-   a publicar la escena.
+5. La escena ya sabe a qué servidor hablar: `scene/src/config.ts` asocia cada World a su
+   servidor (`lowpol.dcl.eth` al de dev, `xrace.dcl.eth` al de producción). Si un servidor
+   cambia de dominio, se cambia ahí y se vuelve a publicar la escena.
 
 Lo que conviene saber antes de abrirlo al público: no hay autenticación, cualquiera con la
 URL entra, y la sala admite `RACE.maxPlayers` (8) a la vez. El tráfico nunca está ocioso
 —20 instantáneas por segundo por jugador— así que los timeouts de NGINX no cortan nada.
-`caprover logs -a roadster-server` enseña las uniones, salidas y ticks perdidos.
+`caprover logs -a elon-roadster-race-dev` enseña las uniones, salidas y ticks perdidos.
 
 ### 2. La escena, en un World
 
 Ocupa 1024 parcelas (32 x 32, 512 x 512 m), así que el destino es un **World**: en Genesis
-City no hay un bloque libre de ese tamaño, y un World no limita el número de parcelas.
-`scene.json` ya lleva `worldConfiguration: { "name": "lowpol.dcl.eth" }` y el bloque
-`0,0 → 31,31`, que contiene el `0,0` por el que entra el mundo.
+City no hay un bloque libre de ese tamaño, y un World no limita el número de parcelas. Hay
+dos: `lowpol.dcl.eth` es el banco de pruebas y `xrace.dcl.eth` el que juega el público.
+`scene.json` lleva `worldConfiguration: { "name": "lowpol.dcl.eth" }` y el bloque
+`0,0 → 31,31`, que contiene el `0,0` por el que entra el mundo; el script de despliegue
+cambia el nombre solo durante la subida a producción y lo deja como estaba.
 
 ```bash
-cd scene
-npm run deploy -- --multi-scene --target-content https://worlds-content-server.decentraland.org
+npm run deploy:scene:dev       # lowpol.dcl.eth
+npm run deploy:scene:prod      # xrace.dcl.eth
 ```
 
 **Hay 5 minutos para firmar.** El reloj arranca cuando el CLI crea la entidad, antes de
 abrir la pestaña de firma, y el servidor rechaza la subida entera con
 `Deployment was created N secs ago. Max allowed: 300 secs`. Como el empaquetado se come parte
-de esa ventana, conviene construir antes y desplegar con `--skip-build`.
+de esa ventana, el script construye antes (con `--production`: el bundle de desarrollo lleva
+7 MB de mapas de fuentes y la subida falla con `fetch failed`) y despliega con `--skip-build`.
 
 **`--multi-scene` evita el borrado, pero hoy no sirve para tener dos escenas a la vez.** Sin
 el flag, el CLI borra las demás escenas del World aunque las coordenadas no se solapen. Con

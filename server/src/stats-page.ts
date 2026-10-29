@@ -144,7 +144,8 @@ export function statsPage(
           const tag = p.bot ? ' <span class="muted">(bot)</span>' : ''
           const name = `${escape(p.name)}${tag}`
           const place = p.rank === 1 ? `<span class="win">1.</span>` : `${p.rank}.`
-          return `<div>${place} ${name} — ${who} · ${p.laps} lap(s) · best ${lap(p.bestLapMs)} · ${p.score} pts${
+          const ping = p.rtt ? ` · ping ${p.rtt.median} ms <span class="muted">(p95 ${p.rtt.p95})</span>` : ''
+          return `<div>${place} ${name} — ${who} · ${p.laps} lap(s) · best ${lap(p.bestLapMs)} · ${p.score} pts${ping}${
             p.finished ? '' : ' · <span class="muted">unfinished</span>'
           }</div>`
         })

@@ -4,8 +4,10 @@
   "private": true,
   "description": "Decentraland SDK7 client for the Tesla Roadster stunt racer",
   "scripts": {
+    "prestart": "node tools/preview-target.mjs",
     "start": "sdk-commands start",
     "deploy": "sdk-commands deploy",
+    "prebuild": "node tools/preview-target.mjs",
     "build": "sdk-commands build",
     "upgrade-sdk": "npm install --save-dev @dcl/sdk@latest"
   },

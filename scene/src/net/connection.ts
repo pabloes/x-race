@@ -210,7 +210,13 @@ export class Connection {
   private ping(localNow: number): void {
     const id = this.pingId++
     this.pendingPings.set(id, localNow)
-    this.send({ t: 'ping', id, clientTime: localNow })
+    // The round trip measured so far rides along, for the server's stats page; there is
+    // nothing to report before the first pong.
+    this.send(
+      this.rttSamples > 0
+        ? { t: 'ping', id, clientTime: localNow, rtt: Math.round(this.rtt) }
+        : { t: 'ping', id, clientTime: localNow }
+    )
   }
 
   /**
