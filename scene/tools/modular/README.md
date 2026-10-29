@@ -34,7 +34,7 @@ mapas en el servidor todavía. Los circuitos existentes no se han sustituido.
 **Copiar colisiones de los tramos** exporta mallas transformadas al espacio del mapa,
 con fricción y clasificación para contacto de ruedas. No incluye aún la decoración,
 ni equivale a un circuito listo para competir. La integración de estas mallas con
-Rapier y las pruebas de choque son el siguiente paso antes de sustituir las vallas actuales.
+cannon-es y las pruebas de choque son el siguiente paso antes de sustituir las vallas actuales.
 
 ## Geometría y assets
 

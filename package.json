@@ -2,7 +2,7 @@
   "name": "teslaroadster-stunt-racer",
   "version": "1.0.0",
   "private": true,
-  "description": "Server-authoritative Tesla Roadster stunt racer for Decentraland: fixed-timestep Rapier physics over WebSocket, snapshot interpolation on the client",
+  "description": "Server-authoritative Tesla Roadster stunt racer for Decentraland: fixed-timestep cannon-es physics over WebSocket, snapshot interpolation on the client",
   "scripts": {
     "install:all": "npm --prefix server install && npm --prefix scene install",
     "server": "npm --prefix server start",

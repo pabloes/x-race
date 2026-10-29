@@ -17,7 +17,6 @@
     "test:editor": "tsx ../scene/tools/modular/check.ts"
   },
   "dependencies": {
-    "@dimforge/rapier3d-compat": "^0.14.0",
     "cannon-es": "^0.20.0",
     "ws": "^8.18.0"
   },

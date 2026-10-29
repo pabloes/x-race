@@ -639,7 +639,7 @@ export class Room {
   }
 
   /**
-   * Moves the room to another circuit. A Rapier world cannot swap its colliders, so this is
+   * Moves the room to another circuit. A world's colliders are built once, so this is
    * a new world, and every car in the room — spectators' parked ones too — gets a chassis
    * in it. The caller puts the racers on the grid.
    */

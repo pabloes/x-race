@@ -94,11 +94,12 @@ export type PathPoint = { pos: Vec3; dir: Vec3; hint?: 'boost' | 'thrust' | 'bra
     final de su zona de aterrizaje, de la bajada de un techo o túnel a 30 m pasada, y el
     sacacorchos. Donde vuelven a empezar, abren 5 m y se cierran en 30 m (un embudo), para que
     un coche que aterrizó fuera vuelva a la pista en vez de quedar encerrado detrás.
-  - Servidor (`physics/rapier.ts`): un colisionador por caja, en su propio grupo de colisión
-    que los rayos de las ruedas ignoran (si no, la rueda se apoya en la barrera y el coche se
-    sube a dos ruedas) y con fricción combinada al mínimo (el coche resbala por ella). Cada
-    colisionador estático cuesta ~1 µs por paso de mundo, haya coches o no: con 4 coches el
-    tick pasa de 0,05 a 0,08 ms por coche en CITY (0,065 en SKYLINE).
+  - Servidor (`physics/cannon.ts`): un cuerpo estático por caja, en su propio grupo de
+    colisión que los rayos de las ruedas no ven (los rayos solo ven la pista: si no, la rueda
+    se apoya en la barrera y el coche se sube a dos ruedas). Fricción 0: cannon multiplica la
+    de los dos materiales, así que el coche resbala por ella. Cada caja estática encarece el
+    paso del mundo, por eso hay pocas: con 4 coches el tick cuesta 0,20 ms por coche en CITY
+    (0,08 sin barreras) y 0,16 en SKYLINE (0,10).
   - Cliente: `track-render.ts` no las dibuja ni les pone colisionador (el avatar las cruza);
     las dibuja la decoración con la pieza del kit.
 - Controles: si el circuito tiene piezas nuevas, los 12 se reparten por la calzada que queda
