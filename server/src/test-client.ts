@@ -81,8 +81,8 @@ class Bot {
     this.socket.on('open', () => {
       this.send({ t: 'join', v: NET.protocolVersion, name })
       this.inputTimer = setInterval(() => this.sendInputs(), INPUT_MS)
-      this.pingTimer = setInterval(() => this.send({ t: 'ping', id: this.pingId++, clientTime: Date.now() }), 2000)
-      this.send({ t: 'ping', id: this.pingId++, clientTime: Date.now() })
+      this.pingTimer = setInterval(() => this.ping(), 2000)
+      this.ping()
     })
     this.socket.on('message', (data) => this.onMessage(data.toString()))
     this.socket.on('error', (err) => {
@@ -145,6 +145,13 @@ class Bot {
         if (message.race.phase === 'lobby') {
           this.send({ t: 'ready', ready: true })
           if (this.vote) this.send({ t: 'vote', track: this.vote })
+          // Each bot sits in a solo room of its own, and a solo room waits for a start
+          // request: without one the run only measures the lobby. START=1 runs one-lap
+          // races back to back, which is what puts a race (and its pings) on /stats.
+          if (process.env.START === '1') {
+            this.send({ t: 'laps', laps: 1 })
+            this.send({ t: 'start' })
+          }
         }
         this.think()
         break
@@ -167,6 +174,15 @@ class Bot {
         this.stats.error = message.message
         break
     }
+  }
+
+  /** Like the scene: the round trip measured so far rides on the probe, once there is one. */
+  private ping(): void {
+    const id = this.pingId++
+    const clientTime = Date.now()
+    this.send(
+      this.stats.rtt.length > 0 ? { t: 'ping', id, clientTime, rtt: Math.round(this.rtt) } : { t: 'ping', id, clientTime }
+    )
   }
 
   /** Same centreline follower the offline harness uses, driven from snapshot state. */

@@ -238,8 +238,13 @@ export type ClientMessage =
   | { t: 'laps'; laps: number }
   /** This player's choice of circuit for the next race; replaces their previous one. */
   | { t: 'vote'; track: TrackId }
-  /** Clock sync probe. The server echoes it back as `pong` with its own clock attached. */
-  | { t: 'ping'; id: number; clientTime: number }
+  /**
+   * Clock sync probe. The server echoes it back as `pong` with its own clock attached.
+   * `rtt` is the round trip the client has measured so far, in ms, so the server can put a
+   * player's latency on the stats page without measuring it a second time; absent until
+   * the first pong.
+   */
+  | { t: 'ping'; id: number; clientTime: number; rtt?: number }
 
 export type ServerMessage =
   | {

@@ -67,7 +67,25 @@ splines durante la fase `intro`. Saltable por jugador.
 
 ## Despliegue
 
-Servidor: `npm run pack:server` y `caprover deploy -n captain-01 -a elon-roadster-race -t caprover.tar`
-desde la raíz, en un terminal interactivo (la CLI se cae sin TTY). Escena:
-`cd scene && npm run build && npm run deploy -- --multi-scene --target-content https://worlds-content-server.decentraland.org --skip-build`,
-firma con la wallet de Pablo en 5 minutos. Solo cuando Pablo lo pide.
+Dos entornos, cada uno con su World y su app de CapRover. La escena elige servidor por el
+nombre del World en que corre (`scene/src/config.ts`), así que un mismo build sirve para los
+dos y una build de pruebas no puede acabar hablando con el servidor de producción.
+
+| | Dev | Producción |
+|---|---|---|
+| World | `lowpol.dcl.eth` | `xrace.dcl.eth` |
+| Servidor | `elon-roadster-race-dev.zeroxwork.com` | `elon-roadster-race.zeroxwork.com` |
+| App CapRover | `elon-roadster-race-dev` | `elon-roadster-race` |
+| Rama | `dev` | `main`, con etiqueta `prod-AAAA-MM-DD` en cada despliegue |
+
+Servidor: `npm run deploy:server:dev` o `npm run deploy:server:prod` desde la raíz, en un
+terminal interactivo (la CLI de CapRover se cae sin TTY). Escena: `npm run deploy:scene:dev`
+o `npm run deploy:scene:prod`; el script construye con `--production`, cambia el nombre del
+World en `scene.json` solo durante la subida a producción, y Pablo firma con la wallet en
+5 minutos. Preview local contra el servidor dev: `npm run scene:dev` (contra el servidor de
+esta máquina, `npm run scene`, como siempre).
+
+Promoción: las ramas de trabajo se fusionan en `dev` y se prueban en el World dev; pasar a
+producción es fusionar `dev` en `main`, etiquetar y desplegar servidor y escena. Todo
+despliegue, en cualquiera de los dos entornos, solo cuando Pablo lo pide; a producción solo
+cuando lo dice expresamente.

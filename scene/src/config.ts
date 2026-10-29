@@ -1,11 +1,16 @@
 /**
  * Where the physics server lives.
  *
- * The scene runtime has no environment variables, so the two URLs are both compiled in and
- * the right one is picked at startup: `getRealm()` reports whether the scene is running as
- * a local preview or published in Decentraland, and that is exactly the question being
- * asked. Choosing by hand is how the scene ended up published against `ws://localhost`
- * once and tested against the wrong server twice in one afternoon.
+ * The scene runtime has no environment variables, so every URL is compiled in and the right
+ * one is picked at startup from `getRealm()`: a published scene reads the name of the World
+ * it runs in, and a preview reads the target that `npm run scene` or `npm run scene:dev`
+ * baked into `preview-target.ts`. Choosing by hand is how the scene ended up published
+ * against `ws://localhost` once and tested against the wrong server twice in one afternoon.
+ *
+ * Two Worlds, two servers: `lowpol.dcl.eth` is the test bed and talks to the dev server,
+ * `xrace.dcl.eth` is what the public plays and talks to production. One build serves both,
+ * so a test build cannot be published against the production server by mistake, and the
+ * production World cannot be pointed at a server that is being experimented on.
  *
  * A published scene needs a `wss://` URL: browsers refuse plain `ws://` from an HTTPS page
  * and the explorer is no exception. The scene only needs the `USE_WEBSOCKET` permission,
@@ -14,35 +19,42 @@
 
 import { getRealm } from '~system/Runtime'
 import { getUserData } from '~system/UserIdentity'
+import { PREVIEW_TARGET } from './preview-target'
 
 /** Where `npm run server` listens. */
 export const LOCAL_SERVER_URL = 'ws://localhost:8787'
-/** The CapRover app. Change this line when the server moves. */
-export const REMOTE_SERVER_URL = 'wss://elon-roadster-race.zeroxwork.com'
+
+/** The CapRover apps. Change a line here when a server moves, and republish the scene. */
+export const SERVER_URLS = {
+  dev: 'wss://elon-roadster-race-dev.zeroxwork.com',
+  prod: 'wss://elon-roadster-race.zeroxwork.com'
+} as const
 
 /**
- * Drive the deployed server from the preview.
- *
- * Normally the preview talks to `npm run server` on this machine, which is what you want
- * while changing the physics. It is not what you want when the question is how the game
- * feels over a real connection: that needs the preview pointed at the deployed server,
- * and this is the one line that does it. Harmless if it is left on — a published scene
- * uses the remote server either way.
+ * Which World talks to which server. `npm run deploy:scene:dev` and `deploy:scene:prod`
+ * publish to these two names; a World missing here gets production, like any realm that
+ * cannot be read: a published scene pointing anywhere else reaches nobody.
  */
-const PREVIEW_AGAINST_REMOTE = false
+export const WORLD_SERVERS: Record<string, keyof typeof SERVER_URLS> = {
+  'lowpol.dcl.eth': 'dev',
+  'xrace.dcl.eth': 'prod'
+}
 
 /**
- * The server this run should talk to: the local one in preview, the deployed one when
- * published. If the realm cannot be read for any reason, the deployed server is the safe
- * answer — a published scene pointing at localhost reaches nobody.
+ * The server this run should talk to. In preview, whatever the start script baked in
+ * (the local server unless `npm run scene:dev` asked for the deployed dev one); when
+ * published, the server of the World the scene is running in.
  */
 export async function serverUrl(): Promise<string> {
-  if (PREVIEW_AGAINST_REMOTE) return REMOTE_SERVER_URL
   try {
     const { realmInfo } = await getRealm({})
-    return realmInfo?.isPreview ? LOCAL_SERVER_URL : REMOTE_SERVER_URL
+    if (realmInfo?.isPreview) {
+      return PREVIEW_TARGET === 'local' ? LOCAL_SERVER_URL : SERVER_URLS[PREVIEW_TARGET]
+    }
+    const world = (realmInfo?.realmName ?? '').toLowerCase()
+    return SERVER_URLS[WORLD_SERVERS[world] ?? 'prod']
   } catch {
-    return REMOTE_SERVER_URL
+    return SERVER_URLS.prod
   }
 }
 

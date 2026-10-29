@@ -1,0 +1,162 @@
+{
+  "straight-16-road": {
+    "triangles": 12,
+    "markingTriangles": 60,
+    "bytes": 6752
+  },
+  "straight-16-left": {
+    "triangles": 12,
+    "markingTriangles": 12,
+    "bytes": 3976
+  },
+  "straight-16-right": {
+    "triangles": 12,
+    "markingTriangles": 12,
+    "bytes": 3988
+  },
+  "straight-16-tunnel": {
+    "triangles": 168,
+    "markingTriangles": 0,
+    "bytes": 18712
+  },
+  "straight-32-road": {
+    "triangles": 12,
+    "markingTriangles": 96,
+    "bytes": 8696
+  },
+  "straight-32-left": {
+    "triangles": 12,
+    "markingTriangles": 12,
+    "bytes": 3976
+  },
+  "straight-32-right": {
+    "triangles": 12,
+    "markingTriangles": 12,
+    "bytes": 3988
+  },
+  "straight-32-tunnel": {
+    "triangles": 168,
+    "markingTriangles": 0,
+    "bytes": 18712
+  },
+  "left-45-road": {
+    "triangles": 156,
+    "markingTriangles": 404,
+    "bytes": 32608
+  },
+  "left-45-left": {
+    "triangles": 156,
+    "markingTriangles": 156,
+    "bytes": 21600
+  },
+  "left-45-right": {
+    "triangles": 156,
+    "markingTriangles": 156,
+    "bytes": 21592
+  },
+  "left-45-tunnel": {
+    "triangles": 2184,
+    "markingTriangles": 0,
+    "bytes": 215448
+  },
+  "right-45-road": {
+    "triangles": 156,
+    "markingTriangles": 404,
+    "bytes": 32612
+  },
+  "right-45-left": {
+    "triangles": 156,
+    "markingTriangles": 156,
+    "bytes": 21640
+  },
+  "right-45-right": {
+    "triangles": 156,
+    "markingTriangles": 156,
+    "bytes": 21668
+  },
+  "right-45-tunnel": {
+    "triangles": 2184,
+    "markingTriangles": 0,
+    "bytes": 215740
+  },
+  "left-90-road": {
+    "triangles": 308,
+    "markingTriangles": 812,
+    "bytes": 62340
+  },
+  "left-90-left": {
+    "triangles": 308,
+    "markingTriangles": 308,
+    "bytes": 40008
+  },
+  "left-90-right": {
+    "triangles": 308,
+    "markingTriangles": 308,
+    "bytes": 39936
+  },
+  "left-90-tunnel": {
+    "triangles": 4312,
+    "markingTriangles": 0,
+    "bytes": 423736
+  },
+  "right-90-road": {
+    "triangles": 308,
+    "markingTriangles": 812,
+    "bytes": 62348
+  },
+  "right-90-left": {
+    "triangles": 308,
+    "markingTriangles": 308,
+    "bytes": 39984
+  },
+  "right-90-right": {
+    "triangles": 308,
+    "markingTriangles": 308,
+    "bytes": 40168
+  },
+  "right-90-tunnel": {
+    "triangles": 4312,
+    "markingTriangles": 0,
+    "bytes": 424124
+  },
+  "rise-6-road": {
+    "triangles": 260,
+    "markingTriangles": 672,
+    "bytes": 52608
+  },
+  "rise-6-left": {
+    "triangles": 260,
+    "markingTriangles": 260,
+    "bytes": 40268
+  },
+  "rise-6-right": {
+    "triangles": 260,
+    "markingTriangles": 260,
+    "bytes": 40712
+  },
+  "rise-6-tunnel": {
+    "triangles": 3640,
+    "markingTriangles": 0,
+    "bytes": 355192
+  },
+  "fall-6-road": {
+    "triangles": 260,
+    "markingTriangles": 672,
+    "bytes": 52848
+  },
+  "fall-6-left": {
+    "triangles": 260,
+    "markingTriangles": 260,
+    "bytes": 40776
+  },
+  "fall-6-right": {
+    "triangles": 260,
+    "markingTriangles": 260,
+    "bytes": 40260
+  },
+  "fall-6-tunnel": {
+    "triangles": 3640,
+    "markingTriangles": 0,
+    "bytes": 354708
+  }
+}

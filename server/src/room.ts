@@ -53,7 +53,7 @@ import { BOT_SKILLS, BotDriver } from './bot-driver'
 import { CarSim } from './car-sim'
 import { createWorld } from './physics'
 import type { PhysicsWorld } from './physics/types'
-import type { RaceRecord } from './stats'
+import type { Participant, RaceRecord } from './stats'
 
 export type Connection = {
   send(message: ServerMessage): void
@@ -63,6 +63,17 @@ export type Connection = {
 const LOG_INPUT = process.env.LOG_INPUT === '1'
 
 /** Anything that occupies a grid slot: a connected player or a bot. */
+/** Round trips kept per player and race: one every 2 s, so this is an hour of racing. */
+const MAX_RTT_SAMPLES = 1800
+
+/** Median and 95th percentile of the round trips a player reported during the race. */
+function rttSummary(samples?: number[]): Participant['rtt'] {
+  if (!samples || samples.length === 0) return undefined
+  const sorted = [...samples].sort((a, b) => a - b)
+  const at = (q: number) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))]
+  return { median: at(0.5), p95: at(0.95), samples: sorted.length }
+}
+
 type Racer = {
   id: number
   name: string
@@ -81,6 +92,12 @@ class Player implements Racer {
   /** Highest input tick actually consumed, echoed back in every snapshot. */
   ack = -1
   starveTicks = 0
+  /**
+   * Round trips the client reported with its pings, in ms, since the countdown began. The
+   * client measures them anyway to lead its inputs; here they only end up on the stats
+   * page, so a client lying about them gains nothing.
+   */
+  readonly rtt: number[] = []
   ready = false
   /**
    * Watching rather than driving. A spectator keeps its connection, its snapshots and its
@@ -274,6 +291,13 @@ export class Room {
     if (!player) return
     player.ready = ready
     this.playersDirty = true
+  }
+
+  /** The client's own round-trip estimate, carried by its clock-sync ping. */
+  onPing(id: number, rtt: unknown): void {
+    const player = this.players.get(id)
+    if (!player || typeof rtt !== 'number' || !Number.isFinite(rtt) || rtt < 0 || rtt > 10_000) return
+    if (player.rtt.length < MAX_RTT_SAMPLES) player.rtt.push(Math.round(rtt))
   }
 
   /**
@@ -501,7 +525,8 @@ export class Room {
         totalMs: r.car.finished ? Math.round(r.car.finishedAtMs - this.raceStartMs) : 0,
         score: r.car.score,
         finished: r.car.finished,
-        bot: r.driver !== null
+        bot: r.driver !== null,
+        rtt: rttSummary((r as Player).rtt)
       }))
     })
   }
@@ -637,6 +662,7 @@ export class Room {
     this.phase = 'countdown'
     this.startRequested = false
     this.phaseEndsMs = nowMs + RACE.countdownMs
+    for (const player of this.players.values()) player.rtt.length = 0
     this.resetGrid(nowMs)
     this.events.push({ t: 'countdown', ms: RACE.countdownMs })
   }

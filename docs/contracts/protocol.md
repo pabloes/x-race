@@ -31,11 +31,16 @@ export type RaceState = {
 
 ```ts
 | { t: 'vote'; track: TrackId }
+| { t: 'ping'; id: number; clientTime: number; rtt?: number }
 ```
 
 - Un voto por jugador (incluidos espectadores), sustituye al anterior, solo en `lobby`.
 - Un id desconocido se ignora. En SOLO el único voto decide directamente.
 - El servidor no manda confirmación: el cliente ve su efecto en `votes` de la siguiente instantánea.
+- `rtt` (ping): ida y vuelta en ms medida por el cliente hasta ese momento; falta hasta el
+  primer `pong`. El servidor la guarda por jugador desde que empieza la cuenta atrás y la
+  resume (mediana y percentil 95) en cada participante del registro de carreras de `/stats`.
+  Es un dato del cliente y no se verifica: falsearlo no da ventaja.
 
 ## Mensajes del servidor
 

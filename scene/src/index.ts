@@ -31,6 +31,7 @@ import { detectPlatform } from './platform'
 import { setDecorFocus } from './decor'
 import { buildTrack, clearTrack } from './track-render'
 import { hud, menu, setupUi } from './ui'
+import { clearEditorWorld, drawEditorWorld, editor } from './editor/world'
 
 /**
  * What the speedometer multiplies the real speed by.
@@ -52,6 +53,7 @@ const connection = new Connection({
   onPlayers: (list) => {
     players = list
     const me = list.find((p) => p.id === connection.playerId)
+    if (editor.open && me && !me.spectator) connection.spectate(true)
     hud.spectator = me?.spectator === true
     // The lobby card's roster: everyone who would drive, bots included, and who is ready.
     const drivers = list.filter((p) => !p.spectator)
@@ -128,12 +130,13 @@ function podiumText(standings: Standing[]): string {
 function netSystem(dt: number): void {
   localNow += dt * 1000
   connection.update(dt, localNow)
-  inputBits = readInputBits(dt)
+  inputBits = editor.open ? 0 : readInputBits(dt)
   connection.setInput(inputBits)
-  if (respawnPressed()) connection.requestRespawn()
+  if (!editor.open && respawnPressed()) connection.requestRespawn()
 }
 
 function renderSystem(dt: number): void {
+  if (editor.open) return
   // The local car is sampled on a much shorter delay than the rest; see the buffer.
   const cars = connection.buffer.sample(localNow, connection.playerId)
   const braking = (inputBits & (InputBit.Brake | InputBit.Handbrake)) !== 0
@@ -224,7 +227,7 @@ function hudSystem(dt: number): void {
     // id rather than on the `track` event, so a player who joins after the switch, or
     // misses the event, still ends up on the circuit the room is racing on.
     const displayedTrack = race.phase === 'lobby' ? hud.myVote ?? race.track : race.track
-    if (isTrackId(displayedTrack) && setActiveTrack(displayedTrack)) {
+    if (!editor.open && isTrackId(displayedTrack) && setActiveTrack(displayedTrack)) {
       clearTrack()
       buildTrack(activeTrack())
       hud.checkpoints = activeTrack().checkpointCount
@@ -290,6 +293,32 @@ export function main(): void {
   menu.start = () => connection.startRace()
   menu.leaveRace = () => connection.leaveRace()
   menu.setSpectator = (on) => connection.spectate(on)
+
+  let editorWasSpectator = false
+  let editorWasReady = false
+  editor.openEditor = () => {
+    if (editor.open || hud.phase !== 'lobby') return
+    editorWasSpectator = hud.spectator
+    editorWasReady = players.find((p) => p.id === connection.playerId)?.ready ?? true
+    connection.spectate(true)
+    dropBoost()
+    updateFlyover(false, false, activeTrack(), 0)
+    detach()
+    clearTrack()
+    dropMissing(new Map())
+    forgetMissing(new Map())
+    editor.open = true
+    drawEditorWorld()
+  }
+  editor.closeEditor = () => {
+    clearEditorWorld()
+    editor.open = false
+    buildTrack(activeTrack())
+    if (hud.phase === 'lobby') {
+      connection.spectate(editorWasSpectator)
+      connection.setReady(editorWasReady)
+    }
+  }
 
   // The realm has to be asked before the first socket is opened, so the connection starts
   // one turn of the event loop later than everything else. The HUD already says

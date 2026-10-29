@@ -31,6 +31,8 @@ import { activeTrack } from './active-track'
 import { touch } from './input'
 import { isMobile } from './platform'
 import { getRealm } from '~system/Runtime'
+import { EditorEntry, EditorUi } from './editor/ui'
+import { editor } from './editor/world'
 
 /**
  * What the menu can ask the server to do. `index.ts` fills these in; the UI never
@@ -2152,12 +2154,13 @@ function Hud() {
       <WayBackArrow />
       <Toast />
       <LeaveConfirmation />
+      {hud.phase === 'lobby' && <EditorEntry />}
     </UiEntity>
   )
 }
 
 export function setupUi(): void {
-  ReactEcsRenderer.setUiRenderer(Hud, { virtualWidth: VIRTUAL_WIDTH, virtualHeight: VIRTUAL_HEIGHT })
+  ReactEcsRenderer.setUiRenderer(() => editor.open ? <EditorUi /> : <Hud />, { virtualWidth: VIRTUAL_WIDTH, virtualHeight: VIRTUAL_HEIGHT })
   // Asked once: preview adds LOCAL TOOLS at the top right, and the right column moves under it.
   void getRealm({})
     .then(({ realmInfo }) => {
