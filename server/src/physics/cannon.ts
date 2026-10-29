@@ -43,6 +43,23 @@ function damping(rate: number): number {
 }
 
 /**
+ * The springs, matched by ride height. Cannon's suspension sits softer than the numbers in
+ * CAR were tuned against: with them as they are the car rode 1 cm lower at rest and 2.5 cm
+ * lower boosted (springs 33 % compressed instead of 26 %). A quarter more stiffness puts it
+ * back within a few millimetres at rest, flat out and boosted.
+ */
+const SPRING_MATCH = 1.25
+
+/**
+ * The chassis' underside, frictionless. At the bottom of the corkscrew the springs are on
+ * their stops and the box touches the next chord: with friction that contact took a car
+ * from 40 m/s to 2 in a quarter of a second. Elsewhere this is the plate a car scrapes on
+ * a hard landing. The rest of the box keeps its grip, so a car on its roof or its side
+ * still grinds to a stop.
+ */
+const SKID_PLATE = 0.2
+
+/**
  * Collision groups. Wheels stand on the track and nothing else: not on barriers (a wheel on
  * a barrier's top lifts that side of the car onto two wheels), not on other cars.
  */
@@ -75,13 +92,144 @@ class WheelRays {
   }
 }
 
+/**
+ * Cannon's raycast vehicle, with the lateral tyre stiffness it leaves out.
+ *
+ * `CAR.sideFrictionStiffness` (0.3) is the number that makes this car drift, and cannon-es
+ * hard-codes it to 1 (`sideFrictionStiffness2` in its source, not an option). At 1 the tyres
+ * hold the car sideways three times as hard: it understeers, and leaned against a barrier it
+ * rolls onto it instead of sliding along. This is cannon-es's own `updateFriction` (MIT,
+ * itself a port of Bullet's) with the stiffness applied where Bullet applies it, so the slide
+ * test sees the scaled impulse too.
+ */
+class CarRaycastVehicle extends CANNON.RaycastVehicle {
+  private readonly forwardWS: CANNON.Vec3[] = []
+  private readonly axle: CANNON.Vec3[] = []
+
+  updateFriction(timeStep: number): void {
+    const wheels = this.wheelInfos
+    const chassis = this.chassisBody
+    this.numWheelsOnGround = 0
+    for (let i = 0; i < wheels.length; i++) {
+      const wheel = wheels[i]
+      if (wheel.raycastResult.body) this.numWheelsOnGround++
+      wheel.sideImpulse = 0
+      wheel.forwardImpulse = 0
+      this.forwardWS[i] ??= new CANNON.Vec3()
+      this.axle[i] ??= new CANNON.Vec3()
+    }
+
+    const projected = new CANNON.Vec3()
+    for (let i = 0; i < wheels.length; i++) {
+      const wheel = wheels[i]
+      const ground = wheel.raycastResult.body
+      if (!ground) continue
+      const axle = this.axle[i]
+      const transform = this.getWheelTransformWorld(i)
+      transform.vectorToWorldFrame(AXES[this.indexRightAxis], axle)
+      const normal = wheel.raycastResult.hitNormalWorld
+      normal.scale(axle.dot(normal), projected)
+      axle.vsub(projected, axle)
+      axle.normalize()
+      normal.cross(axle, this.forwardWS[i])
+      this.forwardWS[i].normalize()
+      wheel.sideImpulse =
+        sideImpulse(chassis, wheel.raycastResult.hitPointWorld, ground, axle) * CAR.sideFrictionStiffness
+    }
+
+    let sliding = false
+    for (let i = 0; i < wheels.length; i++) {
+      const wheel = wheels[i]
+      const ground = wheel.raycastResult.body
+      let rolling = 0
+      wheel.slipInfo = 1
+      if (ground) {
+        const maxImpulse = wheel.brake ? wheel.brake : 0
+        rolling = rollingFriction(chassis, ground, wheel.raycastResult.hitPointWorld, this.forwardWS[i], maxImpulse)
+        rolling += wheel.engineForce * timeStep
+        wheel.slipInfo *= maxImpulse / rolling
+      }
+      wheel.forwardImpulse = 0
+      wheel.skidInfo = 1
+      if (ground) {
+        const maximp = wheel.suspensionForce * timeStep * wheel.frictionSlip
+        wheel.forwardImpulse = rolling
+        const x = (wheel.forwardImpulse * 0.5) / wheel.forwardAcceleration
+        const y = wheel.sideImpulse / wheel.sideAcceleration
+        const squared = x * x + y * y
+        wheel.sliding = false
+        if (squared > maximp * maximp) {
+          sliding = true
+          wheel.sliding = true
+          wheel.skidInfo *= maximp / Math.sqrt(squared)
+        }
+      }
+    }
+    this.sliding = sliding
+    if (sliding) {
+      for (const wheel of wheels) {
+        if (wheel.sideImpulse !== 0 && wheel.skidInfo < 1) {
+          wheel.forwardImpulse *= wheel.skidInfo
+          wheel.sideImpulse *= wheel.skidInfo
+        }
+      }
+    }
+
+    for (let i = 0; i < wheels.length; i++) {
+      const wheel = wheels[i]
+      const at = new CANNON.Vec3()
+      wheel.raycastResult.hitPointWorld.vsub(chassis.position, at)
+      if (wheel.forwardImpulse !== 0) {
+        chassis.applyImpulse(this.forwardWS[i].scale(wheel.forwardImpulse), at)
+      }
+      if (wheel.sideImpulse !== 0) {
+        // Raised or lowered towards the centre of mass by rollInfluence, as in cannon: at 1
+        // the push is at the contact patch and rolls the car, at 0 it is level with the mass.
+        chassis.vectorToLocalFrame(at, at)
+        at.y *= wheel.rollInfluence
+        chassis.vectorToWorldFrame(at, at)
+        chassis.applyImpulse(this.axle[i].scale(wheel.sideImpulse), at)
+      }
+    }
+  }
+}
+
+const AXES = [new CANNON.Vec3(1, 0, 0), new CANNON.Vec3(0, 1, 0), new CANNON.Vec3(0, 0, 1)]
+
+/** The impulse that cancels a fifth of the contact's sideways slip, as cannon computes it. */
+function sideImpulse(body: CANNON.Body, at: CANNON.Vec3, ground: CANNON.Body, axle: CANNON.Vec3): number {
+  if (axle.lengthSquared() > 1.1) return 0
+  const v1 = new CANNON.Vec3()
+  const v2 = new CANNON.Vec3()
+  body.getVelocityAtWorldPoint(at, v1)
+  ground.getVelocityAtWorldPoint(at, v2)
+  return (-0.2 * axle.dot(v1.vsub(v2))) / (body.invMass + ground.invMass)
+}
+
+/** Cannon's rolling resistance along the wheel, capped by the brake. */
+function rollingFriction(body: CANNON.Body, ground: CANNON.Body, at: CANNON.Vec3, along: CANNON.Vec3, max: number): number {
+  const v1 = new CANNON.Vec3()
+  const v2 = new CANNON.Vec3()
+  body.getVelocityAtWorldPoint(at, v1)
+  ground.getVelocityAtWorldPoint(at, v2)
+  const rel = along.dot(v1.vsub(v2))
+  const j = -rel / (impulseDenominator(body, at, along) + impulseDenominator(ground, at, along))
+  return Math.max(-max, Math.min(max, j))
+}
+
+function impulseDenominator(body: CANNON.Body, at: CANNON.Vec3, normal: CANNON.Vec3): number {
+  const r = at.vsub(body.position)
+  const m = body.invInertiaWorld.vmult(r.cross(normal))
+  return body.invMass + normal.dot(m.cross(r))
+}
+
 /** Wheel order matches CAR.wheelAnchors: FL, FR, RL, RR. */
 const FRONT_WHEELS = [0, 1]
 const REAR_WHEELS = [2, 3]
 
 class CannonVehicle implements Vehicle {
   readonly body: CANNON.Body
-  private readonly vehicle: CANNON.RaycastVehicle
+  private readonly vehicle: CarRaycastVehicle
   private readonly wheelStates: WheelState[] = []
   private gravityScale = 1
 
@@ -100,25 +248,28 @@ class CannonVehicle implements Vehicle {
       angularDamping: damping(CAR.angularDamping),
       linearDamping: 0,
       collisionFilterGroup: CAR_GROUP,
-      collisionFilterMask: TRACK_GROUP | BARRIER_GROUP | CAR_GROUP,
-      material: new CANNON.Material({ friction: 0.4, restitution: 0.1 })
+      collisionFilterMask: TRACK_GROUP | BARRIER_GROUP | CAR_GROUP
     })
     // Cannon has no centre-of-mass offset, so the shape is moved instead: the body origin
     // *is* the centre of mass, and hanging the box above it drops the mass low in the car,
     // which is what stops it tipping over under the arcade downforce. Everything the car is
     // tuned by is relative to the box's centre, so the wheels hang from it too, and
     // `position` and `reset` speak of the box's centre (see `toCentreOfMass`).
-    this.body.addShape(
-      new CANNON.Box(new CANNON.Vec3(h.x, h.y, h.z)),
-      new CANNON.Vec3(-CAR.comOffset.x, -CAR.comOffset.y, -CAR.comOffset.z)
-    )
+    // The box is two: the skid plate along the bottom and the body above it, together the
+    // same 1.9 x 0.7 x 4.4 m.
+    const body = new CANNON.Box(new CANNON.Vec3(h.x, h.y - SKID_PLATE / 2, h.z))
+    body.material = new CANNON.Material({ friction: 0.4, restitution: 0.1 })
+    const plate = new CANNON.Box(new CANNON.Vec3(h.x, SKID_PLATE / 2, h.z))
+    plate.material = new CANNON.Material({ friction: 0, restitution: 0.1 })
+    this.body.addShape(body, new CANNON.Vec3(-CAR.comOffset.x, -CAR.comOffset.y + SKID_PLATE / 2, -CAR.comOffset.z))
+    this.body.addShape(plate, new CANNON.Vec3(-CAR.comOffset.x, -CAR.comOffset.y - h.y + SKID_PLATE / 2, -CAR.comOffset.z))
     this.body.updateMassProperties()
     // ...and the inertia the car is tuned around, in place of the one the box implies.
     this.body.inertia.set(CAR.inertia.x, CAR.inertia.y, CAR.inertia.z)
     this.body.invInertia.set(1 / CAR.inertia.x, 1 / CAR.inertia.y, 1 / CAR.inertia.z)
     this.body.updateInertiaWorld(true)
 
-    this.vehicle = new CANNON.RaycastVehicle({
+    this.vehicle = new CarRaycastVehicle({
       chassisBody: this.body,
       indexRightAxis: 0,
       indexUpAxis: 1,
@@ -135,7 +286,7 @@ class CannonVehicle implements Vehicle {
           anchor.z - CAR.comOffset.z
         ),
         suspensionRestLength: CAR.suspensionRestLength,
-        suspensionStiffness: CAR.suspensionStiffness,
+        suspensionStiffness: CAR.suspensionStiffness * SPRING_MATCH,
         dampingCompression: CAR.suspensionCompression,
         dampingRelaxation: CAR.suspensionRelaxation,
         maxSuspensionTravel: CAR.suspensionMaxTravel,
