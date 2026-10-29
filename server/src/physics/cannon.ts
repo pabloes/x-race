@@ -16,15 +16,16 @@
  *  - **There is no per-body gravity scale.** The thrusters switch gravity off for a car,
  *    so it is emulated: the difference between the world's gravity and the car's share of
  *    it is applied as a force each tick.
- *  - **The wheel raycasts hit everything.** Rapier can exclude dynamic bodies from the
- *    suspension rays with a flag; cannon's vehicle calls `world.rayTest` with no filter,
- *    so without help a car's wheels would find another car's roof and drive up it. The
- *    other chassis are hidden from the ray for the length of the update.
+ *  - **The wheel raycasts hit everything, and miss from inside.** Cannon's vehicle calls
+ *    `world.rayTest`, which has no filter and skips back faces, so a wheel would find another
+ *    car's roof or a barrier's top and climb it, and a ray starting inside a box (where two
+ *    chords of the corkscrew overlap) found nothing at all, dropped the chassis onto the next
+ *    chord and stopped a car at 40 m/s dead. Each vehicle casts through `WheelRays` instead.
  */
 
 import * as CANNON from 'cannon-es'
 import { CAR, GRAVITY, TICK_DT } from '../../../shared/constants'
-import { quatFromEulerDegrees, type Quat, type Vec3 } from '../../../shared/math'
+import { quatFromEulerDegrees, quatRotate, type Quat, type Vec3 } from '../../../shared/math'
 import type { Track } from '../../../shared/tracks'
 import type { PhysicsWorld, Vehicle, WheelState } from './types'
 
@@ -39,6 +40,39 @@ import type { PhysicsWorld, Vehicle, WheelState } from './types'
  */
 function damping(rate: number): number {
   return Math.min(1 - Math.exp(-rate), 0.999)
+}
+
+/**
+ * Collision groups. Wheels stand on the track and nothing else: not on barriers (a wheel on
+ * a barrier's top lifts that side of the car onto two wheels), not on other cars.
+ */
+const TRACK_GROUP = 1
+const BARRIER_GROUP = 2
+const CAR_GROUP = 4
+
+/**
+ * What the vehicle sees as its world when it casts a wheel ray: the real world's closest-hit
+ * cast, filtered to the track, with back faces kept so that a ray starting inside a box can be
+ * told apart from one that misses. That case is reported as contact at the ray's origin, the
+ * spring fully compressed, which is what pushes the wheel back out instead of letting the
+ * chassis fall into the box.
+ */
+class WheelRays {
+  private readonly direction = new CANNON.Vec3()
+
+  constructor(private readonly world: CANNON.World) {}
+
+  rayTest(from: CANNON.Vec3, to: CANNON.Vec3, result: CANNON.RaycastResult): void {
+    this.world.raycastClosest(from, to, { skipBackfaces: false, collisionFilterMask: TRACK_GROUP }, result)
+    if (!result.hasHit) return
+    to.vsub(from, this.direction)
+    this.direction.normalize()
+    if (result.hitNormalWorld.dot(this.direction) > 0) {
+      result.hitPointWorld.copy(from)
+      this.direction.scale(-1, result.hitNormalWorld)
+      result.distance = 0
+    }
+  }
 }
 
 /** Wheel order matches CAR.wheelAnchors: FL, FR, RL, RR. */
@@ -58,17 +92,22 @@ class CannonVehicle implements Vehicle {
   ) {
     const h = CAR.halfExtents
     const q = quatFromEulerDegrees(0, yaw, 0)
+    const centre = toCentreOfMass(pos, q)
     this.body = new CANNON.Body({
       mass: CAR.mass,
-      position: new CANNON.Vec3(pos.x, pos.y, pos.z),
+      position: new CANNON.Vec3(centre.x, centre.y, centre.z),
       quaternion: new CANNON.Quaternion(q.x, q.y, q.z, q.w),
       angularDamping: damping(CAR.angularDamping),
       linearDamping: 0,
+      collisionFilterGroup: CAR_GROUP,
+      collisionFilterMask: TRACK_GROUP | BARRIER_GROUP | CAR_GROUP,
       material: new CANNON.Material({ friction: 0.4, restitution: 0.1 })
     })
     // Cannon has no centre-of-mass offset, so the shape is moved instead: the body origin
     // *is* the centre of mass, and hanging the box above it drops the mass low in the car,
-    // which is what stops it tipping over under the arcade downforce.
+    // which is what stops it tipping over under the arcade downforce. Everything the car is
+    // tuned by is relative to the box's centre, so the wheels hang from it too, and
+    // `position` and `reset` speak of the box's centre (see `toCentreOfMass`).
     this.body.addShape(
       new CANNON.Box(new CANNON.Vec3(h.x, h.y, h.z)),
       new CANNON.Vec3(-CAR.comOffset.x, -CAR.comOffset.y, -CAR.comOffset.z)
@@ -90,7 +129,11 @@ class CannonVehicle implements Vehicle {
         radius: CAR.wheelRadius,
         directionLocal: new CANNON.Vec3(0, -1, 0),
         axleLocal: new CANNON.Vec3(-1, 0, 0),
-        chassisConnectionPointLocal: new CANNON.Vec3(anchor.x, anchor.y, anchor.z),
+        chassisConnectionPointLocal: new CANNON.Vec3(
+          anchor.x - CAR.comOffset.x,
+          anchor.y - CAR.comOffset.y,
+          anchor.z - CAR.comOffset.z
+        ),
         suspensionRestLength: CAR.suspensionRestLength,
         suspensionStiffness: CAR.suspensionStiffness,
         dampingCompression: CAR.suspensionCompression,
@@ -108,7 +151,7 @@ class CannonVehicle implements Vehicle {
     // that would run the vehicle a second time: the fixed-timestep loop calls
     // `updateVehicle` itself, deliberately, before stepping the world.
     world.addBody(this.body)
-    this.vehicle.world = world
+    this.vehicle.world = new WheelRays(world) as unknown as CANNON.World
   }
 
   setSteering(radians: number): void {
@@ -156,7 +199,8 @@ class CannonVehicle implements Vehicle {
 
   position(): Vec3 {
     const p = this.body.position
-    return { x: p.x, y: p.y, z: p.z }
+    const d = quatRotate(this.rotation(), CAR.comOffset)
+    return { x: p.x - d.x, y: p.y - d.y, z: p.z - d.z }
   }
 
   rotation(): Quat {
@@ -201,7 +245,8 @@ class CannonVehicle implements Vehicle {
 
   reset(pos: Vec3, yaw: number): void {
     const q = quatFromEulerDegrees(0, yaw, 0)
-    this.body.position.set(pos.x, pos.y, pos.z)
+    const centre = toCentreOfMass(pos, q)
+    this.body.position.set(centre.x, centre.y, centre.z)
     this.body.quaternion.set(q.x, q.y, q.z, q.w)
     this.body.velocity.setZero()
     this.body.angularVelocity.setZero()
@@ -234,6 +279,17 @@ class CannonVehicle implements Vehicle {
   }
 }
 
+/**
+ * Where the body origin goes for a car whose box is centred on `pos`. The interface, like
+ * the rest of the game, speaks of the box's centre; the origin of a cannon body is its centre
+ * of mass, `comOffset` below that. With the wheels hung from the centre of mass instead, the
+ * box rode 0.25 m higher on them than it does anywhere else.
+ */
+function toCentreOfMass(pos: Vec3, q: Quat): Vec3 {
+  const d = quatRotate(q, CAR.comOffset)
+  return { x: pos.x + d.x, y: pos.y + d.y, z: pos.z + d.z }
+}
+
 function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v
 }
@@ -241,7 +297,6 @@ function clamp01(v: number): number {
 export class CannonWorld implements PhysicsWorld {
   readonly engineName = 'cannon-es'
   private readonly world: CANNON.World
-  private readonly vehicles: CannonVehicle[] = []
 
   constructor(track: Track) {
     this.world = new CANNON.World({ gravity: new CANNON.Vec3(0, GRAVITY, 0) })
@@ -254,51 +309,31 @@ export class CannonWorld implements PhysicsWorld {
   }
 
   private buildTrack(track: Track): void {
-    const add = (pos: Vec3, size: Vec3, rot: [number, number, number], friction: number) => {
+    // Cannon multiplies the two materials' friction for a contact, so the barriers' 0 makes
+    // them slippery against anything: a car leaning on one slides along it at speed.
+    const add = (pos: Vec3, size: Vec3, rot: [number, number, number], friction: number, group = TRACK_GROUP) => {
       const q = quatFromEulerDegrees(rot[0], rot[1], rot[2])
       const body = new CANNON.Body({
         mass: 0,
         position: new CANNON.Vec3(pos.x, pos.y, pos.z),
         quaternion: new CANNON.Quaternion(q.x, q.y, q.z, q.w),
         shape: new CANNON.Box(new CANNON.Vec3(size.x / 2, size.y / 2, size.z / 2)),
-        material: new CANNON.Material({ friction, restitution: 0.05 })
+        material: new CANNON.Material({ friction, restitution: 0.05 }),
+        collisionFilterGroup: group,
+        collisionFilterMask: CAR_GROUP
       })
       this.world.addBody(body)
     }
-    for (const s of track.surfaces) add(s.pos, s.size, s.rot, s.friction)
+    for (const s of track.surfaces) add(s.pos, s.size, s.rot, s.friction, s.kind === 'barrier' ? BARRIER_GROUP : TRACK_GROUP)
     for (const o of track.obstacles) add(o.pos, o.size, o.rot, 0.6)
   }
 
   createVehicle(pos: Vec3, yaw: number): Vehicle {
-    const vehicle = new CannonVehicle(this.world, pos, yaw)
-    this.vehicles.push(vehicle)
-    return vehicle
+    return new CannonVehicle(this.world, pos, yaw)
   }
 
   removeVehicle(v: Vehicle): void {
-    const index = this.vehicles.indexOf(v as CannonVehicle)
-    if (index >= 0) this.vehicles.splice(index, 1)
     ;(v as CannonVehicle).dispose()
-  }
-
-  /**
-   * Hides the other cars from one car's suspension rays.
-   *
-   * `world.rayTest` takes no filter, and a ray skips a body whose collision group shares
-   * no bit with the ray's mask, so the group is cleared for the length of the update and
-   * put back before the step that needs it. Without this, wheels find the roof of the car
-   * in front and climb it.
-   */
-  hideOthersFromRays(except: Vehicle): () => void {
-    const hidden: CannonVehicle[] = []
-    for (const vehicle of this.vehicles) {
-      if (vehicle === except) continue
-      hidden.push(vehicle)
-      vehicle.body.collisionFilterGroup = 0
-    }
-    return () => {
-      for (const vehicle of hidden) vehicle.body.collisionFilterGroup = 1
-    }
   }
 
   step(): void {
