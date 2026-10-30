@@ -21,6 +21,27 @@ al empezar y al terminar; el coordinador integra.
 | T13 | UI nueva según `docs/design/ui/mockup/`: logo PNG fiel a la referencia, paneles 9-slice, lobby lateral con carrusel de voto, HUD por fase, controles plegables (sin rótulo de intro) | UI | Opus 5.5 | T3, T9 | hecho salvo visual (79a2310 lobby y HUD, b3f472d assets; 5867515 integra sad-benz y cinematics; ajustes de Pablo: zonas seguras d3e7e81, HUD mínimo 95b7714, cuenta atrás 10 s 93d671e, paddock al norte 5c57692; textos en inglés en curso). Rama de integración actual | claude/ui-restyle-b5faed |
 | T15 | Físicas: turbo en el aire (impulso longitudinal con gasto de carga) y barreras sólidas generadas en `shared/` con collider en servidor, con solape en juntas y escenarios de roce | Mapa 2 | Opus 5.5 | T13 | hecho salvo visual (6739c52 turbo en el aire: 16 kN, tope 44 m/s, +14 m de salto; ab6a616 barreras: una caja por recta y pocas por curva, fricción 0, sin solape, embudos de 5 m; city 211 y skyline 93 colisionadores, 0,08 ms por coche). Integrado en main | main |
 | T14 | Flujo nuevo de cámara: vuelo en bucle por el circuito mientras el lobby está abierto, START transiciona 1 s al coche y arranca el countdown; se elimina la fase `intro` del servidor. Causa raíz del fallo: `scene/src/cinematic.ts` no se integró en edd3e03 | Cinemáticas | Sonnet 5.5 | T9, T5 | hecho salvo visual (7d9f040 servidor y shared, 6385490 cliente; verificado por el coordinador: build y 13/13). Rama de integración actual | claude/cinematics-df5088 |
+| T19 | cannon-es único motor en el servidor: paridad (anclajes al centro de la caja, rayos de rueda solo contra pista, rigidez lateral 0,3, placa sin fricción bajo el chasis, muelles +25 %) y borrado del motor viejo con todas sus menciones | Mapa 2 | Opus 5.5 | T15 | hecho (af1b113; integrado en dev 158ad85: City 17/17, Skyline 19/19, vueltas dentro del 1 %). Pendiente conocido: con 4 bots, 1 a 2 reapariciones por carrera en choques múltiples | claude/cannon-only |
+| T20 | Dos entornos dev y producción, ping por piloto en `/stats` (mediana y p95), lag simulado `LAG_MS`/`JITTER_MS`, `START=1` en bots, editor modular de Codex commiteado | Coordinador | Fable 5.1 | — | hecho (7d30ff8 en dev); falta crear la app dev en CapRover y publicar las dos escenas | dev |
+| T16 | Vehículo compartido: motor en `shared/physics/`, controlador del coche en `shared/car-controller.ts`, reglas de carrera en `server/src/car-sim.ts`, paridad exacta, spike real en QuickJS, contrato `physics.md` | S1 shared-vehicle | Opus 5.5 | T19 | hecho (2b10e7e; integrado en dev e1da368; verificado por el coordinador: typecheck, City 17/17, Skyline 19/19, harness idéntico a dev, decor, stats, 4 bots). Falta la medida en QuickJS con `SPIKE_CANNON` | claude/shared-vehicle-d06f66 |
+| T17 | Cliente simula: bucle fijo a 60 Hz en la escena, coche propio simulado en local y dibujado al instante, entradas por tick, reaparición a la orden del servidor, los demás como fantasmas sin colisión | S2 | Opus 5.5 | T16, medición en QuickJS | pendiente | |
+| T18 | Servidor valida: protocolo v4 (el cliente manda estado, el servidor manda correcciones), vehículo reportado detrás del seam, envolventes, sellado de controles, libro de carga, bots en cannon, colisión coche a coche fuera | S3 | Opus 5.5 | T16, contrato v4 | pendiente | |
+
+## Decisiones tomadas (29 y 30/10/2026)
+
+- Dos entornos: dev es `lowpol.dcl.eth` con la app `elon-roadster-race-dev` (rama `dev`);
+  producción es `xrace.dcl.eth` con la app `elon-roadster-race` (rama `main`). Producción no se
+  toca hasta que lo mismo se haya visto bien en dev.
+- cannon-es es el único motor, también para el cliente: la escena es QuickJS sin WASM. Motor
+  propio descartado por ahora; `shared/physics/` queda detrás de una interfaz estrecha por si
+  algún día se sustituye.
+- Modo carrera "tipo Trackmania": sin colisiones entre coches; cada cliente simula su coche; el
+  servidor valida por envolventes (v1), sella controles, coloca reapariciones y simula solo los
+  bots. La validación por replay con tolerancia (v2) se hará solo si los records lo piden.
+- Modo bola, tipo Rocket League con el Roadster y un imán en el morro, después del modo
+  fantasma; documento de diseño antes de código.
+- Modelo de coche "caja pegajosa" (adherencia según la normal local de la superficie),
+  aceptado para loops, tubos y techos; coincide con el catálogo v2 del editor modular.
 
 ## Decisiones tomadas (22/10/2026)
 

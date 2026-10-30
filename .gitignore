@@ -12,3 +12,5 @@ __pycache__/
 /output/
 /tmp/
 /*.mp4
+# Written by the SDK build next to the scene sources.
+scene/dclcontext/

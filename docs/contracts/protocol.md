@@ -3,6 +3,121 @@
 Se incrementa la versión de protocolo (`v` del `join`). El servidor rechaza clientes con
 otra versión, como hoy.
 
+## Revisión v4 (30/10/2026): modo fantasma, el cliente simula su coche
+
+> Borrador del coordinador para S2 (cliente) y S3 (servidor). Lo que no está aquí no cambia.
+> Las dos sesiones trabajan contra este texto; si una necesita apartarse, se corrige aquí
+> primero. Depende de T16 (vehículo y controlador en `shared/`, ver `physics.md`).
+
+### Reparto de autoridad
+
+- **El cliente es la autoridad de la física de su coche**: posición, orientación,
+  velocidades, suspensión, banderas físicas y carga. Lo simula a 60 Hz con el mismo
+  controlador y el mismo motor que el servidor, lo dibuja al instante y lo informa a 30 Hz.
+- **El servidor es la autoridad de la carrera**: reloj, fases, controles y vueltas, orden
+  de llegada, puntuación, dónde y cuándo se reaparece, records. Simula solo los bots. Valida
+  lo que el cliente informa por envolventes (abajo) y, si algo no cuadra, **corrige** con un
+  `fix` que el cliente aplica sin discutir.
+- **No hay colisión entre coches**, ni humanos ni bots: el mundo físico del cliente solo
+  tiene la pista y su coche; en el del servidor, los bots no se tocan entre sí. Barreras,
+  rampas, techos y obstáculos siguen siendo sólidos en los dos lados.
+
+### Mensajes del cliente
+
+```ts
+| { t: 'in'; i: WireInput[] }          // como hoy: entradas por tick, con redundancia
+| { t: 'st'; s: WireOwnState[] }       // nuevo: estado del coche propio, 30 Hz, 2 muestras
+| { t: 'respawn' }                     // como hoy; el servidor contesta con un fix
+```
+
+```ts
+/**
+ * Fixed layout, the car-owned half of WireCar:
+ * 0 tick | 1-3 pos | 4-7 rot | 8-10 vel | 11 steer | 12 spin | 13-16 susp | 17 flags | 18 charge
+ */
+export type WireOwnState = number[]
+export const WIRE_OWN_STATE_LENGTH = 19
+```
+
+- `tick` es el tick de la simulación local, que arranca en `welcome.tick` más media ida y
+  vuelta y avanza uno por paso fijo. El cliente no lo reajusta a saltos: corrige la deriva
+  frente al reloj del servidor estirando o encogiendo el paso un 1 % como mucho.
+- Cada `st` lleva las dos últimas muestras (la actual y la anterior), igual que `in`, para
+  que una pérdida no deje un hueco. El servidor ignora ticks repetidos o anteriores al
+  último aceptado.
+- `flags` lleva solo las banderas físicas (`Grounded`, `Boosting`, `Inverted`, `Tricking`,
+  `Handbraking`, `Airborne`, `Thrusting`). `Respawning` y `Finished` las pone el servidor.
+- `in` se sigue mandando: el servidor lo necesita para el libro de carga y, en el futuro,
+  para la validación por replay. Los bits deben ser coherentes con el estado (un `Boosting`
+  sin bit `Boost` en los ticks anteriores es una infracción).
+
+### Mensajes del servidor
+
+```ts
+| { t: 's'; tick; now; cars: WireCar[]; race: RaceState; ack: number }   // como hoy
+| { t: 'fix'; tick: number; pos: Vec3; rot: Quat; vel: Vec3; charge: number;
+    reason: 'grid' | 'respawn' | 'envelope' }                           // nuevo
+```
+
+- En `s`, el coche propio aparece como los demás, con la física que el cliente informó (la
+  última muestra aceptada) y la mitad del servidor rellenada: `lap`, `cp`, `rank`, `score`,
+  `flags` con `Respawning` y `Finished`. El cliente **no** usa la física de su propia entrada
+  de `s`; sí lee esa mitad del servidor. `ack` pasa a ser el tick de la última muestra `st`
+  aceptada.
+- `fix` recoloca el coche propio: el cliente aplica `reset` al vehículo en esa posición y
+  orientación, pone esa velocidad y esa carga, descarta sus muestras pendientes y vuelve a
+  informar desde ahí. `grid` llega al entrar en `countdown` (parrilla), `respawn` tras una
+  petición propia o una reaparición forzada (fuera del mundo, parado, fuera de circuito), y
+  `envelope` tras una infracción (abajo). Hasta `go`, el cliente simula con entradas a cero.
+- Los demás coches, bots incluidos, llegan en `s` y se dibujan interpolados 100 ms atrás,
+  como hoy. El propio ya no se interpola: se dibuja desde la simulación local, interpolando
+  entre los dos últimos pasos fijos para que el render no vaya a 60 Hz a saltos.
+
+### Validación por envolventes (v1)
+
+El servidor acepta cada muestra salvo que viole alguna de estas; una violación suma una
+infracción y la muestra no se acepta. Tres infracciones en 5 s producen un `fix` de tipo
+`envelope` al último estado aceptado y marcan la carrera del jugador como **no válida para
+records** (sí cuenta para la clasificación de la sala).
+
+1. **Velocidad**: módulo de `vel` menor o igual que el tope con turbo (`CAR.boostTopSpeed`)
+   más un 10 %; componente vertical acotada por propulsores y gravedad.
+2. **Continuidad**: distancia entre dos muestras consecutivas menor o igual que la velocidad
+   media por el tiempo transcurrido, más 0,5 m.
+3. **Posición**: dentro de `track.extent`, por encima de `RACE.killY`; sobre calzada (la
+   misma prueba de fuera de circuito que hoy, con `offCircuitMargin`) o en el aire menos de
+   6 s seguidos. Fuera de eso no es infracción sino reaparición forzada, como hoy.
+4. **Controles**: los detecta el servidor con el segmento entre muestras consecutivas contra
+   sus triggers, en orden, como hoy. Entre dos controles consecutivos tiene que pasar al menos
+   la distancia por la línea de carrera entre ellos dividida por el tope con turbo; un control
+   antes de tiempo no cuenta.
+5. **Carga**: el servidor lleva su propio libro a partir de los bits `Boost` y `Thrust`
+   recibidos, la regeneración y las placas que el segmento cruza; la carga informada no puede
+   superar el libro en más de 0,05.
+6. **Reloj**: los ticks informados no pueden avanzar más deprisa que el reloj del servidor
+   en más de un 1 % medido sobre la última vuelta, ni ir más de `TICK_RATE` ticks por delante
+   del tick actual del servidor.
+
+Lo que estas reglas no cazan (constantes de agarre retocadas, un motor un 5 % más fuerte) se
+deja para una validación por replay con tolerancia (v2): el servidor vuelve a simular las
+entradas desde el último estado aceptado y compara. Es posible porque el código es compartido
+y se decidirá solo si los records lo piden.
+
+### Tiempos y records
+
+- El cruce de un control se sitúa en el tiempo por interpolación lineal dentro del segmento
+  entre las dos muestras que lo encierran, en **ticks del cliente** (regla 6 garantiza que no
+  corren más deprisa que el servidor). Tiempos de vuelta y de carrera salen de esos ticks;
+  el reloj de sala (`timeMs`) y los eventos siguen siendo del servidor.
+- Un participante con infracciones no entra en el libro de records de `/stats`; la página lo
+  marca. El resto, como hoy.
+
+### Lo que no cambia
+
+Fases, votación, `welcome`, eventos, `standings`, `players`, `ping`/`pong`, el formato de
+`WireCar` y el renderizado de los demás coches. La versión de protocolo sube a 4 porque
+aparecen `st` y `fix` y cambia el significado de `ack`.
+
 ## Fases
 
 > **Revisión del 23/10/2026 (T14):** la fase `intro` se elimina; `lobby` pasa a `countdown`

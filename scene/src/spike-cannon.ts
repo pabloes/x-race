@@ -157,6 +157,12 @@ function build(): Spike {
 
 function system(dt: number): void {
   if (!spike) return
+  // The room may switch circuit on a vote; the measurement follows it, so both circuits
+  // can be read in one preview without restarting the scene.
+  if (activeTrack() !== spike.track) {
+    spike.world.dispose()
+    spike = build()
+  }
   const s = spike
   s.elapsed += dt
   s.frames++
