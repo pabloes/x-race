@@ -463,5 +463,6 @@ export const NET = {
   /** Server pings idle sockets to detect half-open connections. */
   heartbeatMs: 5000,
   clientTimeoutMs: 15000,
-  protocolVersion: 3
+  /** 4: the client simulates its own car and reports it (`st`); the server corrects it (`fix`). */
+  protocolVersion: 4
 } as const

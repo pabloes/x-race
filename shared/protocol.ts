@@ -57,7 +57,7 @@ export const enum CarFlag {
   Boosting = 1 << 1,
   /** Gravity is inverted for this car (ceiling run). */
   Inverted = 1 << 2,
-  /** A server-driven trick rotation is in progress. */
+  /** A scripted trick rotation is in progress. */
   Tricking = 1 << 3,
   Handbraking = 1 << 4,
   Respawning = 1 << 5,
@@ -154,6 +154,90 @@ export function decodeCar(w: WireCar): CarState {
   }
 }
 
+// --- Own car state (protocol v4) ---------------------------------------------
+
+/**
+ * The car-owned half of `CarState`, as the client that simulates its own car reports it:
+ * one sample per local tick. The server fills in the race half (lap, cp, rank, score,
+ * `Respawning` and `Finished`), validates the rest against its envelopes and corrects
+ * with a `fix` when it cannot accept it. See docs/contracts/protocol.md, revision v4.
+ */
+export type OwnState = {
+  /** The client's local simulation tick this is the state at. */
+  tick: number
+  pos: Vec3
+  rot: Quat
+  vel: Vec3
+  steer: number
+  spin: number
+  susp: [number, number, number, number]
+  /** Physical flags only, see `OWN_FLAGS`; anything else is dropped by the server. */
+  flags: number
+  charge: number
+}
+
+/**
+ * Fixed layout, `WireCar` with the race half dropped and the tick in place of the id:
+ * 0 tick | 1-3 pos | 4-7 rot | 8-10 vel | 11 steer | 12 spin | 13-16 susp | 17 flags | 18 charge
+ */
+export type WireOwnState = number[]
+export const WIRE_OWN_STATE_LENGTH = 19
+
+/** The flags a client decides for its own car. `Respawning` and `Finished` are the server's. */
+export const OWN_FLAGS =
+  CarFlag.Grounded |
+  CarFlag.Boosting |
+  CarFlag.Inverted |
+  CarFlag.Tricking |
+  CarFlag.Handbraking |
+  CarFlag.Airborne |
+  CarFlag.Thrusting
+
+export function encodeOwnState(s: OwnState): WireOwnState {
+  return [
+    s.tick,
+    r(s.pos.x, P2),
+    r(s.pos.y, P2),
+    r(s.pos.z, P2),
+    r(s.rot.x, P3),
+    r(s.rot.y, P3),
+    r(s.rot.z, P3),
+    r(s.rot.w, P3),
+    r(s.vel.x, P2),
+    r(s.vel.y, P2),
+    r(s.vel.z, P2),
+    r(s.steer, P2),
+    r(s.spin, P2),
+    r(s.susp[0], P2),
+    r(s.susp[1], P2),
+    r(s.susp[2], P2),
+    r(s.susp[3], P2),
+    s.flags & OWN_FLAGS,
+    r(s.charge, P3)
+  ]
+}
+
+export function decodeOwnState(w: WireOwnState): OwnState {
+  return {
+    tick: w[0],
+    pos: { x: w[1], y: w[2], z: w[3] },
+    rot: { x: w[4], y: w[5], z: w[6], w: w[7] },
+    vel: { x: w[8], y: w[9], z: w[10] },
+    steer: w[11],
+    spin: w[12],
+    susp: [w[13], w[14], w[15], w[16]],
+    flags: w[17] & OWN_FLAGS,
+    charge: w[18]
+  }
+}
+
+/**
+ * Why the server moved a client's own car: onto the grid at countdown, back onto the track
+ * after a respawn (asked for or forced), or to the last accepted state after its reports
+ * broke an envelope.
+ */
+export type FixReason = 'grid' | 'respawn' | 'envelope'
+
 // --- Race state -------------------------------------------------------------
 
 export type RacePhase = 'lobby' | 'countdown' | 'racing' | 'finished'
@@ -223,6 +307,14 @@ export type ClientMessage =
    */
   | { t: 'join'; v: number; name: string; address?: string }
   | { t: 'in'; i: WireInput[] }
+  /**
+   * The client's own car as it simulated it (v4): the latest sample and the one before,
+   * so one lost message leaves no hole. The server ignores ticks at or before the last one
+   * it accepted, checks the rest against its envelopes and answers what it cannot accept
+   * with a `fix`. `in` keeps flowing alongside: the server needs the keys for its charge
+   * ledger, and a sample must be consistent with them.
+   */
+  | { t: 'st'; s: WireOwnState[] }
   | { t: 'ready'; ready: boolean }
   | { t: 'respawn' }
   /** Start the countdown now instead of waiting for the lobby timer. */
@@ -268,9 +360,18 @@ export type ServerMessage =
       now: number
       cars: WireCar[]
       race: RaceState
-      /** Highest input tick the server has consumed for this client, for RTT/lag display. */
+      /**
+       * Tick of the last own-state sample (`st`) the server accepted from this client; until
+       * it has sent one, the highest input tick consumed. For RTT/lag display.
+       */
       ack: number
     }
+  /**
+   * Moves the client's own car (v4). The client resets its vehicle to this position and
+   * orientation, sets this velocity and charge, drops the samples it had not sent and
+   * reports again from `tick`, which is the local tick the state is valid at.
+   */
+  | { t: 'fix'; tick: number; pos: Vec3; rot: Quat; vel: Vec3; charge: number; reason: FixReason }
   | { t: 'ev'; e: GameEvent[] }
   | { t: 'players'; players: PlayerInfo[] }
   | { t: 'standings'; standings: Standing[] }

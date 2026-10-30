@@ -60,7 +60,11 @@ interface PhysicsWorld {
 }
 ```
 
-Sin cambios respecto a la versión que vivía en `server/src/physics/`.
+Sin cambios respecto a la versión que vivía en `server/src/physics/`, salvo uno para el
+modo fantasma (protocolo v4): **los coches no colisionan entre sí**. La máscara de colisión
+del chasis deja fuera al grupo de los coches, en el servidor (bots) y en la escena (el
+coche propio, que además es el único de su mundo). Pista, barreras, rampas y techos siguen
+siendo sólidos. Los rayos de las ruedas ya solo veían la pista.
 
 ## API del controlador
 
@@ -189,6 +193,20 @@ consola: ms por paso (media y peor), % de CPU, coste de construir el mundo, caja
 Para medir: poner `SPIKE_CANNON = true` en ese fichero, `npm run scene` (o desplegar a
 dev) y leer la línea del HUD en el explorador, en los dos circuitos. Volver a `false`
 antes de commitear.
+
+**Medida en QuickJS (30/10/2026, explorador de Decentraland en el portátil de Pablo, con
+el servidor local y la preview corriendo a la vez):**
+
+| | ms por paso | peor paso | CPU | construir el mundo | cajas |
+|---|---|---|---|---|---|
+| City, en carrera | 1.02 a 1.06 | 2 ms | 6.2 % | 15 ms | 426 |
+| City, en el lobby (cargando) | 1.40 | 22 ms | 8.0 % | 15 ms | 426 |
+
+El explorador corre la escena a 30 fps, así que el spike da dos pasos por frame. Con un
+milisegundo por paso el cliente simula su coche a 60 Hz con el mundo entero, sin recortar
+cajas por sector; Skyline tiene menos cajas (343) y no hace falta medirlo. El peor paso de
+22 ms fue uno, durante la carga de la escena; el bucle fijo del cliente acota los pasos
+por frame (4 en el spike) para que un parón así no se acumule.
 
 Referencia en Node (V8 con JIT, el mismo portátil, cargado): un coche a ritmo de carrera
 cuesta unos 0,8 ms por paso en CITY y 0,6 en SKYLINE; construir el mundo, 12 y 15 ms. La

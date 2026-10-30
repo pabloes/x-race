@@ -246,8 +246,11 @@ class CannonVehicle implements Vehicle {
       quaternion: new CANNON.Quaternion(q.x, q.y, q.z, q.w),
       angularDamping: damping(CAR.angularDamping),
       linearDamping: 0,
+      // Cars never touch each other: every client simulates only its own car against the
+      // track, and the server's bots have to live in the same world, or a bot would be
+      // shoved by a car that, on that car's own screen, drove straight through it.
       collisionFilterGroup: CAR_GROUP,
-      collisionFilterMask: TRACK_GROUP | BARRIER_GROUP | CAR_GROUP
+      collisionFilterMask: TRACK_GROUP | BARRIER_GROUP
     })
     // Cannon has no centre-of-mass offset, so the shape is moved instead: the body origin
     // *is* the centre of mass, and hanging the box above it drops the mass low in the car,

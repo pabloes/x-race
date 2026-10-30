@@ -5,9 +5,17 @@ otra versión, como hoy.
 
 ## Revisión v4 (30/10/2026): modo fantasma, el cliente simula su coche
 
-> Borrador del coordinador para S2 (cliente) y S3 (servidor). Lo que no está aquí no cambia.
+> Contrato del coordinador para S2 (cliente) y S3 (servidor). Lo que no está aquí no cambia.
 > Las dos sesiones trabajan contra este texto; si una necesita apartarse, se corrige aquí
 > primero. Depende de T16 (vehículo y controlador en `shared/`, ver `physics.md`).
+>
+> **Estado (30/10/2026).** La parte de `shared/` ya está en `dev`: `shared/protocol.ts` trae
+> `OwnState`, `WireOwnState`, `WIRE_OWN_STATE_LENGTH`, `OWN_FLAGS`, `encodeOwnState`,
+> `decodeOwnState`, `FixReason`, el mensaje `st` y el mensaje `fix`; `NET.protocolVersion`
+> es 4; y en `shared/physics/cannon.ts` los coches ya no colisionan entre sí. Ni S2 ni S3
+> tocan `shared/`: lo que falte ahí se pide al coordinador. `parseClientMessage` no valida
+> la forma de los mensajes: el servidor comprueba que cada muestra de `st` sea un array de
+> 19 números finitos antes de usarla.
 
 ### Reparto de autoridad
 
