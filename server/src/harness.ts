@@ -19,8 +19,8 @@ import { InputBit } from '../../shared/protocol'
 import { checkpointsOf, DEFAULT_TRACK, isTrackId, TRACK_IDS, trackById } from '../../shared/tracks'
 import { BOT_SKILLS, BotDriver } from './bot-driver'
 import { CarSim } from './car-sim'
-import { pointInBox } from './geometry'
-import { createWorld } from './physics'
+import { pointInBox } from '../../shared/geometry'
+import { createWorld } from '../../shared/physics'
 
 const UP: Vec3 = { x: 0, y: 1, z: 0 }
 const VERBOSE = process.env.VERBOSE === '1'

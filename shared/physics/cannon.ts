@@ -2,8 +2,9 @@
  * The physics engine: cannon-es, behind the `PhysicsWorld` / `Vehicle` seam.
  *
  * cannon-es because it is plain JavaScript, so the same simulation can also run inside the
- * Decentraland scene (QuickJS, no WebAssembly), which is what client-side prediction needs.
- * `car-sim.ts` talks to `Vehicle` and never to cannon.
+ * Decentraland scene (QuickJS, no WebAssembly), which is what client-side simulation needs:
+ * this file is shared and both sides build the same world from it. The car controller talks
+ * to `Vehicle` and never to cannon. Nothing here may use Node.
  *
  * What cannon does that the car's numbers do not expect, handled here rather than at the
  * call site (more next to the code: damping, the engine's sign, the centre of mass, the
@@ -22,9 +23,9 @@
  */
 
 import * as CANNON from 'cannon-es'
-import { CAR, GRAVITY, TICK_DT } from '../../../shared/constants'
-import { quatFromEulerDegrees, quatRotate, type Quat, type Vec3 } from '../../../shared/math'
-import type { Track } from '../../../shared/tracks'
+import { CAR, GRAVITY, TICK_DT } from '../constants'
+import { quatFromEulerDegrees, quatRotate, type Quat, type Vec3 } from '../math'
+import type { Track } from '../tracks'
 import type { PhysicsWorld, Vehicle, WheelState } from './types'
 
 /**

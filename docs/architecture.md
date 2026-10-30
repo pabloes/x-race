@@ -6,9 +6,11 @@ documento resume la estructura y describe la que se está construyendo (octubre 
 ## Hoy
 
 ```
-shared/     protocolo (protocol.ts), constantes (constants.ts), trazado (track.ts), math.ts
-server/     bucle a 60 Hz, salas (rooms.ts, room.ts), simulación por coche (car-sim.ts),
-            motor físico cannon-es (physics/cannon.ts tras physics/types.ts), bots, tests y stats
+shared/     protocolo (protocol.ts), constantes (constants.ts), circuitos (tracks/), math.ts,
+            motor físico cannon-es (physics/cannon.ts tras physics/types.ts, createWorld en
+            physics/index.ts), controlador del coche (car-controller.ts), triggers (geometry.ts)
+server/     bucle a 60 Hz, salas (rooms.ts, room.ts), reglas de carrera por coche (car-sim.ts,
+            sobre el controlador compartido), bots, tests y stats
 scene/      cliente SDK7: red (net/), coche (car.ts), cámara (camera.ts), circuito
             (track-render.ts), HUD y menú (ui.tsx), audio, derrapes, entrada
 ```

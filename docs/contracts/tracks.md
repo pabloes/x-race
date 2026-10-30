@@ -94,7 +94,7 @@ export type PathPoint = { pos: Vec3; dir: Vec3; hint?: 'boost' | 'thrust' | 'bra
     final de su zona de aterrizaje, de la bajada de un techo o túnel a 30 m pasada, y el
     sacacorchos. Donde vuelven a empezar, abren 5 m y se cierran en 30 m (un embudo), para que
     un coche que aterrizó fuera vuelva a la pista en vez de quedar encerrado detrás.
-  - Servidor (`physics/cannon.ts`): un cuerpo estático por caja, en su propio grupo de
+  - Físicas (`shared/physics/cannon.ts`, las mismas en servidor y escena): un cuerpo estático por caja, en su propio grupo de
     colisión que los rayos de las ruedas no ven (los rayos solo ven la pista: si no, la rueda
     se apoya en la barrera y el coche se sube a dos ruedas). Fricción 0: cannon multiplica la
     de los dos materiales, así que el coche resbala por ella. Cada caja estática encarece el

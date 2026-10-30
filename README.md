@@ -231,16 +231,19 @@ ticks en el futuro y las tiraría.
 
 ## Motor de físicas
 
-cannon-es con su `RaycastVehicle`. La costura con el motor está en
-`server/src/physics/types.ts`: una interfaz pequeña (chasis, ruedas, fuerzas) que
-`physics/cannon.ts` implementa; `car-sim.ts` y `room.ts` no saben qué motor hay debajo.
+cannon-es con su `RaycastVehicle`, en `shared/physics/` para que servidor y escena ejecuten
+el mismo código. La costura con el motor está en `shared/physics/types.ts`: una interfaz
+pequeña (chasis, ruedas, fuerzas) que `shared/physics/cannon.ts` implementa. Encima,
+`shared/car-controller.ts` convierte las teclas en fuerzas y lleva la batería, y
+`server/src/car-sim.ts` pone las reglas de carrera; ninguno de los dos sabe qué motor hay
+debajo. El reparto y la API están en `docs/contracts/physics.md`.
 
-**Por qué cannon-es.** Es JavaScript puro, así que la misma simulación puede correr también
-en la escena, donde el runtime es QuickJS sin WebAssembly. Eso es lo que hará falta para la
-predicción en cliente (`scene/src/spike-cannon.ts` es el punto de partida). Hoy el servidor
-sigue siendo la única autoridad y el cliente solo dibuja.
+**Por qué cannon-es.** Es JavaScript puro, así que la misma simulación corre también en la
+escena, donde el runtime es QuickJS sin WebAssembly. Es la base del modo en que cada cliente
+simula su propio coche (`scene/src/spike-cannon.ts` mide cuánto cuesta allí). Hoy el
+servidor sigue siendo la única autoridad y el cliente solo dibuja.
 
-Trampas que costaron depuración y están documentadas en `cannon.ts`:
+Trampas que costaron depuración y están documentadas en `shared/physics/cannon.ts`:
 
 1. **La amortiguación no es una tasa.** Cannon multiplica la velocidad por
    `(1 - damping)^dt` y espera una fracción menor que uno; los números del coche son tasas

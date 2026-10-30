@@ -10,7 +10,8 @@
     "noEmit": true,
     "skipLibCheck": true,
     "esModuleInterop": true,
-    "forceConsistentCasingInFileNames": true
+    "forceConsistentCasingInFileNames": true,
+    "paths": { "cannon-es": ["./node_modules/cannon-es"] }
   },
   "include": ["src/**/*.ts", "../shared/**/*.ts"]
 }
