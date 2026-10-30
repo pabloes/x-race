@@ -76,7 +76,15 @@ export const WIRE_OWN_STATE_LENGTH = 19
   orientación, pone esa velocidad y esa carga, descarta sus muestras pendientes y vuelve a
   informar desde ahí. `grid` llega al entrar en `countdown` (parrilla), `respawn` tras una
   petición propia o una reaparición forzada (fuera del mundo, parado, fuera de circuito), y
-  `envelope` tras una infracción (abajo). Hasta `go`, el cliente simula con entradas a cero.
+  `envelope` tras una infracción (abajo). Tras un `fix` de motivo `respawn` el cliente
+  ignora la bandera `Respawning` de `s` hasta verla limpia una vez.
+- **Salida.** El cliente no espera al evento `go`, que llega media ida y vuelta tarde y
+  regalaría ese tiempo a los bots: en cada instantánea de `countdown` calcula
+  `goTick = s.tick + ceil(race.phaseMs / TICK_MS)` y aplica las teclas desde ese tick local.
+  Antes, el controlador recibe entradas a cero y `in` lleva bits 0 (también en `lobby`).
+  Tras `Finished` sigue mandando las teclas reales y simulando con `racing` falso, como
+  hacía el servidor. El tick de GO del servidor es aquel en que la sala pasa a `racing`;
+  los dos pueden diferir en un tick de redondeo, y la regla 7 lo tolera.
 - Los demás coches, bots incluidos, llegan en `s` y se dibujan interpolados 100 ms atrás,
   como hoy. El propio ya no se interpola: se dibuja desde la simulación local, interpolando
   entre los dos últimos pasos fijos para que el render no vaya a 60 Hz a saltos.
@@ -90,8 +98,11 @@ records** (sí cuenta para la clasificación de la sala).
 
 1. **Velocidad**: módulo de `vel` menor o igual que el tope con turbo (`CAR.boostTopSpeed`)
    más un 10 %; componente vertical acotada por propulsores y gravedad.
-2. **Continuidad**: distancia entre dos muestras consecutivas menor o igual que la velocidad
-   media por el tiempo transcurrido, más 0,5 m.
+2. **Continuidad**: distancia entre dos muestras consecutivas menor o igual que la mayor de
+   las dos velocidades (módulo) por el tiempo transcurrido entre sus ticks, más 0,1 m. El
+   margen cubre el redondeo del cable (1 cm) y la aceleración dentro del intervalo; con
+   0,5 m por muestra un cliente que informase velocidad cero podía "andar" a 15 m/s. Tras
+   un `fix`, la primera muestra se mide desde el estado del `fix` en `fix.tick`.
 3. **Posición**: dentro de `track.extent`, por encima de `RACE.killY`; sobre calzada (la
    misma prueba de fuera de circuito que hoy, con `offCircuitMargin`) o en el aire menos de
    6 s seguidos. Fuera de eso no es infracción sino reaparición forzada, como hoy.
@@ -105,6 +116,12 @@ records** (sí cuenta para la clasificación de la sala).
 6. **Reloj**: los ticks informados no pueden avanzar más deprisa que el reloj del servidor
    en más de un 1 % medido sobre la última vuelta, ni ir más de `TICK_RATE` ticks por delante
    del tick actual del servidor.
+7. **Salida**: desde el `fix` de parrilla hasta el tick de GO del servidor, cada muestra
+   queda a 0,2 m o menos en horizontal de la posición de ese `fix` (el coche se asienta en
+   la suspensión, por eso no es cero). Las muestras con tick mayor o igual que el GO del
+   servidor menos 2 quedan exentas, porque el cliente calcula el GO por su cuenta (arriba)
+   y puede adelantarse un tick de redondeo. Sin esta regla la 2 permitía salir reptando
+   durante la cuenta atrás.
 
 Lo que estas reglas no cazan (constantes de agarre retocadas, un motor un 5 % más fuerte) se
 deja para una validación por replay con tolerancia (v2): el servidor vuelve a simular las
