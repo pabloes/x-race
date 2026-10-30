@@ -1,28 +1,38 @@
 /**
- * Throwaway measurement: can QuickJS carry a cannon-es vehicle simulation inside the
- * scene, on top of everything the scene already draws?
+ * Measurement: what does it cost the scene to simulate its own car?
  *
- * This is the question that decides whether client-side prediction is worth building. The
- * numbers that matter are not "does it run" but:
+ * Builds the real thing, not a stand-in: the shared physics world for the active circuit
+ * (every static box the server has, through `createWorld`) and the real car driven by the
+ * shared controller (`shared/car-controller.ts`), the same code the server runs. The car is
+ * driven by synthetic keys (see `keys`): throttle and left or right along the racing line,
+ * with a hop on the thrusters and two seconds of boost every ten. It is stepped at the
+ * game's fixed 60 Hz, as many steps per frame as the frame owes, the way a client that
+ * simulates its own car will step it.
  *
- *  - **ms per step** of a world holding the car and the circuit's static boxes near it;
- *  - **ms per rollback**, because prediction re-simulates every tick between the last
- *    authoritative snapshot and now, every time a snapshot lands. At 75 ms of ping and
- *    30 snapshots a second that is roughly five extra steps thirty times a second, so the
- *    cost of the physics is multiplied, not added to;
- *  - **what it does to the frame rate**, which is already the scarce resource at 37 fps.
+ * Reported on the HUD (bottom right) and in the console, every two seconds:
  *
- * Only the static geometry within `NEARBY_RADIUS` of the car is added, which is the shape
- * a real prediction world would have: the client never needs the far side of the circuit
- * to predict the next hundred milliseconds, and a broadphase over 205 boxes it cannot
- * touch is the easiest cost to not pay.
+ *  - **ms/step**: controller plus `world.step()` for one 60 Hz tick, average and worst;
+ *  - **% CPU**: the share of wall-clock time spent stepping, which is what it takes from
+ *    the frame rate;
+ *  - **build**: what `createWorld` cost for this circuit, once, at start;
+ *  - the box count and the frame rate while it runs.
  *
- * Delete this file once the decision is made.
+ * Nothing is drawn and nothing is sent: the car on screen is still the server's. There is
+ * no rollback measurement, because the car this will become is not reconciled.
+ *
+ * To take the measurement, set `SPIKE_CANNON` below to `true`, run the scene
+ * (`npm run scene`) and read the line at the bottom right of the HUD. Put it back to
+ * `false` before committing.
  */
 
 import { engine } from '@dcl/sdk/ecs'
-import * as CANNON from 'cannon-es'
-import { CAR, TICK_DT } from '../../shared/constants'
+import { CarController } from '../../shared/car-controller'
+import { RACE, TICK_DT } from '../../shared/constants'
+import { quatConjugate, quatRotate, vdot, type Vec3 } from '../../shared/math'
+import { createWorld } from '../../shared/physics'
+import type { PhysicsWorld } from '../../shared/physics/types'
+import { InputBit } from '../../shared/protocol'
+import { lineOffset, spawnHeightAt, type Track } from '../../shared/tracks'
 import { activeTrack } from './active-track'
 import { hud } from './ui'
 
@@ -32,130 +42,117 @@ import { hud } from './ui'
  */
 export const SPIKE_CANNON = false
 
-/** Static geometry this far from the car is left out of the prediction world. */
-const NEARBY_RADIUS = 45
-/** Ticks replayed per rollback: about what 75 ms of ping costs at a 60 Hz tick. */
-const ROLLBACK_TICKS = 5
-/** Rollbacks per second, one per snapshot. */
-const ROLLBACKS_PER_SECOND = 30
+const UP: Vec3 = { x: 0, y: 1, z: 0 }
+
+/** Steps a single frame may owe before the rest is dropped, so a stall cannot snowball. */
+const MAX_STEPS_PER_FRAME = 4
+/** Seconds between reports. */
+const REPORT_SECONDS = 2
+/** Length of the key script; it repeats for as long as the measurement runs. */
+const SCRIPT_SECONDS = 10
+/** Pace the follower holds outside the boost window, m/s: fast, but slow enough to corner. */
+const CRUISE_SPEED = 22
+
+/**
+ * Synthetic keys: throttle, and left or right to follow the racing line, plus a scripted
+ * hop on the thrusters and a stretch of boost every lap of the script. Following the line
+ * matters for the number: a car that weaves blindly from the grid is in a barrier within
+ * three seconds and on its roof soon after, which is not the car being asked about. The
+ * thrust and boost hints on the line are honoured too, so the car flies the gaps instead
+ * of falling into them.
+ */
+function keys(s: Spike): number {
+  const track = s.track
+  const v = s.car.vehicle
+  const pos = v.position()
+  const rot = v.rotation()
+  const line = lineOffset(track, pos, s.lineIndex)
+  s.lineIndex = line.index
+  const path = track.centreline
+  const target = path[(line.index + 6) % path.length].pos
+  const local = quatRotate(quatConjugate(rot), { x: target.x - pos.x, y: target.y - pos.y, z: target.z - pos.z })
+  const error = Math.atan2(local.x, Math.max(Math.hypot(local.y, local.z), 0.5))
+  const yawRate = vdot(v.angvel(), quatRotate(rot, UP))
+  let bits = 0
+  if (error / 0.6 - yawRate > 0.08) bits |= InputBit.Right
+  else if (error / 0.6 - yawRate < -0.08) bits |= InputBit.Left
+  const hint = path[line.index].hint
+  const boostWindow = s.scriptTime >= 7 && s.scriptTime < 9
+  if (v.forwardSpeed() < CRUISE_SPEED || boostWindow || hint === 'boost') bits |= InputBit.Throttle
+  if (boostWindow || hint === 'boost') bits |= InputBit.Boost
+  if ((s.scriptTime >= 4 && s.scriptTime < 4.3) || hint === 'thrust') bits |= InputBit.Thrust
+  return bits
+}
+
+/**
+ * Puts a car that has come to grief back on the line, where it was: off the circuit, below
+ * it or on its roof for a second. The race rules do this in the game; here it only keeps
+ * the measurement about a car that is driving.
+ */
+function recover(s: Spike): void {
+  const c = s.car
+  const lost = c.pos.y < RACE.killY || lineOffset(s.track, c.pos, s.lineIndex).distance > 25
+  // Upside down is only trouble outside the ceiling run, where it is the point.
+  s.troubleTicks = lost || (c.up.y < 0 && !c.inverted) ? s.troubleTicks + 1 : 0
+  if (s.troubleTicks < 60) return
+  s.troubleTicks = 0
+  const point = s.track.centreline[s.lineIndex]
+  const yaw = (Math.atan2(point.dir.x, point.dir.z) * 180) / Math.PI
+  c.reset({ x: point.pos.x, y: spawnHeightAt(s.track, point.pos.x, point.pos.z, yaw), z: point.pos.z }, yaw)
+  c.charge = 1
+  s.recoveries++
+}
 
 type Spike = {
-  world: CANNON.World
-  vehicle: CANNON.RaycastVehicle
-  /** Where the car started, to put it back when it wanders out of the measured area. */
-  home: CANNON.Vec3
+  track: Track
+  world: PhysicsWorld
+  car: CarController
+  lineIndex: number
+  troubleTicks: number
+  recoveries: number
   boxes: number
+  buildMs: number
+  tick: number
+  owed: number
+  scriptTime: number
   stepMs: number
-  stepCount: number
-  rollbackMs: number
-  rollbackCount: number
+  worstMs: number
+  steps: number
   elapsed: number
-  rollbackDebt: number
   frames: number
 }
 
 let spike: Spike | null = null
 
-function buildWorld(): Spike {
-  const world = new CANNON.World({ gravity: new CANNON.Vec3(0, -20, 0) })
-  world.broadphase = new CANNON.SAPBroadphase(world)
-  world.defaultContactMaterial.friction = 0.6
-
-  // Anchored at the busiest point of the circuit rather than the grid. The grid sits on
-  // a 30 m slab of straight with three pieces of asphalt around it, which is below the
-  // median for the lap: measuring there would answer an easier question than the one
-  // being asked. Point 176 carries 16 surfaces within the radius, the most of any.
-  const spawn = { pos: activeTrack().centreline[176].pos, yaw: 0 }
-  let added = 0
-  for (const surface of activeTrack().surfaces) {
-    if (surface.kind === 'ground') continue
-    const dx = surface.pos.x - spawn.pos.x
-    const dz = surface.pos.z - spawn.pos.z
-    if (Math.sqrt(dx * dx + dz * dz) > NEARBY_RADIUS) continue
-    const body = new CANNON.Body({
-      mass: 0,
-      shape: new CANNON.Box(
-        new CANNON.Vec3(surface.size.x / 2, surface.size.y / 2, surface.size.z / 2)
-      ),
-      position: new CANNON.Vec3(surface.pos.x, surface.pos.y, surface.pos.z)
-    })
-    body.quaternion.setFromEuler(
-      (surface.rot[0] * Math.PI) / 180,
-      (surface.rot[1] * Math.PI) / 180,
-      (surface.rot[2] * Math.PI) / 180,
-      'YXZ'
-    )
-    world.addBody(body)
-    added++
-  }
-
-  const chassis = new CANNON.Body({
-    mass: CAR.mass,
-    shape: new CANNON.Box(
-      new CANNON.Vec3(CAR.halfExtents.x, CAR.halfExtents.y, CAR.halfExtents.z)
-    ),
-    position: new CANNON.Vec3(spawn.pos.x, spawn.pos.y + 1, spawn.pos.z)
-  })
-  const vehicle = new CANNON.RaycastVehicle({ chassisBody: chassis })
-  for (const anchor of CAR.wheelAnchors) {
-    vehicle.addWheel({
-      radius: CAR.wheelRadius,
-      directionLocal: new CANNON.Vec3(0, -1, 0),
-      axleLocal: new CANNON.Vec3(1, 0, 0),
-      chassisConnectionPointLocal: new CANNON.Vec3(anchor.x, anchor.y, anchor.z),
-      suspensionRestLength: CAR.suspensionRestLength,
-      suspensionStiffness: CAR.suspensionStiffness,
-      dampingCompression: CAR.suspensionCompression,
-      dampingRelaxation: CAR.suspensionRelaxation,
-      maxSuspensionTravel: CAR.suspensionMaxTravel,
-      maxSuspensionForce: CAR.maxSuspensionForce,
-      frictionSlip: CAR.frictionSlip,
-      rollInfluence: 0.1,
-      customSlidingRotationalSpeed: -30,
-      useCustomSlidingRotationalSpeed: true
-    })
-  }
-  vehicle.addToWorld(world)
-  console.log(`[spike] mundo de predicción: ${added} cajas estáticas en ${NEARBY_RADIUS} m, 1 vehículo`)
+function build(): Spike {
+  const track = activeTrack()
+  const start = Date.now()
+  const world = createWorld(track)
+  const buildMs = Date.now() - start
+  const spawn = track.spawns[0]
+  const car = new CarController(track, world.createVehicle(spawn.pos, spawn.yaw))
+  car.reset(spawn.pos, spawn.yaw)
+  car.charge = 1
+  const boxes = track.surfaces.length + track.obstacles.length
+  console.log(`[spike] ${track.id}: world with ${boxes} static boxes built in ${buildMs} ms`)
   return {
+    track,
     world,
-    vehicle,
-    home: new CANNON.Vec3(spawn.pos.x, spawn.pos.y + 1, spawn.pos.z),
-    boxes: added,
+    car,
+    lineIndex: 0,
+    troubleTicks: 0,
+    recoveries: 0,
+    boxes,
+    buildMs,
+    tick: 0,
+    owed: 0,
+    scriptTime: 0,
     stepMs: 0,
-    stepCount: 0,
-    rollbackMs: 0,
-    rollbackCount: 0,
+    worstMs: 0,
+    steps: 0,
     elapsed: 0,
-    rollbackDebt: 0,
     frames: 0
   }
-}
-
-/**
- * Keeps the car inside the measured patch.
- *
- * The cost being measured is the cost of a car *on the track*: wheels in contact, boxes in
- * the broadphase, contacts being solved. A car that has driven out of the 45 m of geometry
- * is in free space, where a step costs almost nothing and the measurement would flatter
- * itself into a wrong decision.
- */
-function recall(s: Spike): void {
-  const body = s.vehicle.chassisBody
-  const away = body.position.distanceTo(s.home)
-  if (away < 35) return
-  body.position.copy(s.home)
-  body.velocity.set(0, 0, 0)
-  body.angularVelocity.set(0, 0, 0)
-  body.quaternion.set(0, 0, 0, 1)
-}
-
-function drive(s: Spike): void {
-  // Something to simulate: full throttle with a little lock, so the wheels are loaded and
-  // the vehicle code does its real work rather than idling on its springs.
-  for (let i = 0; i < 4; i++) s.vehicle.applyEngineForce(i < 2 ? 0 : CAR.engineForce / 2, i)
-  s.vehicle.setSteeringValue(0.15, 0)
-  s.vehicle.setSteeringValue(0.15, 1)
 }
 
 function system(dt: number): void {
@@ -163,39 +160,40 @@ function system(dt: number): void {
   const s = spike
   s.elapsed += dt
   s.frames++
-  recall(s)
-  drive(s)
+  s.owed = Math.min(s.owed + dt / TICK_DT, MAX_STEPS_PER_FRAME)
 
-  const stepStart = Date.now()
-  s.world.step(TICK_DT)
-  s.stepMs += Date.now() - stepStart
-  s.stepCount++
-
-  // Rollbacks arrive with snapshots, not with frames, so the debt is accumulated in
-  // seconds and paid off whenever a frame happens to be the one that owes it.
-  s.rollbackDebt += dt * ROLLBACKS_PER_SECOND
-  if (s.rollbackDebt >= 1) {
-    s.rollbackDebt -= 1
-    const replayStart = Date.now()
-    for (let i = 0; i < ROLLBACK_TICKS; i++) s.world.step(TICK_DT)
-    s.rollbackMs += Date.now() - replayStart
-    s.rollbackCount++
+  while (s.owed >= 1) {
+    s.owed -= 1
+    if (s.scriptTime >= SCRIPT_SECONDS) {
+      // A full battery every lap of the script, so the boost and the hop always have it.
+      s.scriptTime = 0
+      s.car.charge = 1
+    }
+    s.car.setInput(keys(s))
+    const start = Date.now()
+    s.car.step(TICK_DT, (s.tick * 1000) / 60, true)
+    s.world.step()
+    const ms = Date.now() - start
+    s.stepMs += ms
+    if (ms > s.worstMs) s.worstMs = ms
+    s.steps++
+    s.tick++
+    s.scriptTime += TICK_DT
+    recover(s)
   }
 
-  if (s.elapsed >= 2) {
-    const perStep = s.stepMs / Math.max(s.stepCount, 1)
-    const perRollback = s.rollbackMs / Math.max(s.rollbackCount, 1)
-    const budget = ((s.stepMs + s.rollbackMs) / (s.elapsed * 1000)) * 100
+  if (s.elapsed >= REPORT_SECONDS) {
+    const perStep = s.stepMs / Math.max(s.steps, 1)
+    const cpu = (s.stepMs / (s.elapsed * 1000)) * 100
     // Straight onto the HUD: the scene's console does not reach the terminal running the
     // preview, and the whole point of this file is a number someone can read.
     hud.spike =
-      `cannon ${perStep.toFixed(2)} ms/step · rollback ${perRollback.toFixed(2)} ms · ` +
-      `${budget.toFixed(1)}% CPU · ${s.boxes} boxes`
-    console.log(`[spike] ${hud.spike} · ${(s.frames / s.elapsed).toFixed(0)} fps`)
+      `car sim ${perStep.toFixed(2)} ms/step (worst ${s.worstMs} ms) · ${cpu.toFixed(1)}% CPU · ` +
+      `build ${s.buildMs} ms · ${s.boxes} boxes · ${(s.frames / s.elapsed).toFixed(0)} fps`
+    console.log(`[spike] ${hud.spike} · ${s.steps} steps · ${s.recoveries} recoveries so far`)
     s.stepMs = 0
-    s.stepCount = 0
-    s.rollbackMs = 0
-    s.rollbackCount = 0
+    s.worstMs = 0
+    s.steps = 0
     s.elapsed = 0
     s.frames = 0
   }
@@ -204,10 +202,10 @@ function system(dt: number): void {
 /** Starts the measurement. Safe to call: a failure is reported, not thrown. */
 export function startCannonSpike(): void {
   try {
-    spike = buildWorld()
+    spike = build()
     engine.addSystem(system, 1)
   } catch (error) {
-    hud.spike = 'cannon-es does NOT start in the scene'
-    console.log(`[spike] cannon-es NO arranca en el runtime de la escena: ${String(error)}`)
+    hud.spike = 'the shared car simulation does NOT start in the scene'
+    console.log(`[spike] the shared car simulation does not start in the scene: ${String(error)}`)
   }
 }

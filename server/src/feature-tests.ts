@@ -16,7 +16,7 @@ import { quatFromEulerDegrees, quatRotate, vlen, type Vec3 } from '../../shared/
 import { InputBit } from '../../shared/protocol'
 import { DEFAULT_TRACK, isTrackId, lineOffset, TRACK_IDS, trackById } from '../../shared/tracks'
 import { CarSim } from './car-sim'
-import { createWorld } from './physics'
+import { createWorld } from '../../shared/physics'
 import { SCENARIOS, type Scenario } from './scenarios'
 
 const UP: Vec3 = { x: 0, y: 1, z: 0 }

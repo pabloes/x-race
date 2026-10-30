@@ -3,7 +3,8 @@
     "allowJs": true,
     "strict": true,
     "resolveJsonModule": true,
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "paths": { "cannon-es": ["./node_modules/cannon-es"] }
   },
   "include": [
     "src/**/*.ts",

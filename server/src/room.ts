@@ -51,8 +51,8 @@ import {
 } from '../../shared/protocol'
 import { BOT_SKILLS, BotDriver } from './bot-driver'
 import { CarSim } from './car-sim'
-import { createWorld } from './physics'
-import type { PhysicsWorld } from './physics/types'
+import { createWorld } from '../../shared/physics'
+import type { PhysicsWorld } from '../../shared/physics/types'
 import type { Participant, RaceRecord } from './stats'
 
 export type Connection = {

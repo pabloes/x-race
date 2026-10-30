@@ -2,11 +2,12 @@
  * The seam between the race simulation and whatever physics engine is underneath.
  *
  * The engine is cannon-es (see `cannon.ts`). The surface area is deliberately small, a
- * raycast-vehicle chassis plus force application, so `car-sim.ts` and `room.ts` never
- * touch the engine and the same seam serves the scene when it simulates the car too.
+ * raycast-vehicle chassis plus force application, so the car controller
+ * (`shared/car-controller.ts`), the server's race rules and its rooms never touch the
+ * engine, and the server and the scene run the same car through it.
  */
 
-import type { Quat, Vec3 } from '../../../shared/math'
+import type { Quat, Vec3 } from '../math'
 
 export type WheelState = {
   contact: boolean
