@@ -50,6 +50,9 @@ export const WIRE_OWN_STATE_LENGTH = 19
 - `tick` es el tick de la simulación local, que arranca en `welcome.tick` más media ida y
   vuelta y avanza uno por paso fijo. El cliente no lo reajusta a saltos: corrige la deriva
   frente al reloj del servidor estirando o encogiendo el paso un 1 % como mucho.
+  `welcome.tick` es el tick del bucle del servidor, el mismo para todas las salas; una sala
+  recién creada no tiene tick propio y no puede mandar 0 (fallo visto el 31/10/2026: el
+  cliente arrancaba un millón de ticks atrás hasta el primer `fix`).
 - Cada `st` lleva las dos últimas muestras (la actual y la anterior), igual que `in`, para
   que una pérdida no deje un hueco. El servidor ignora ticks repetidos o anteriores al
   último aceptado.
@@ -77,7 +80,10 @@ export const WIRE_OWN_STATE_LENGTH = 19
   informar desde ahí. `grid` llega al entrar en `countdown` (parrilla), `respawn` tras una
   petición propia o una reaparición forzada (fuera del mundo, parado, fuera de circuito), y
   `envelope` tras una infracción (abajo). Tras un `fix` de motivo `respawn` el cliente
-  ignora la bandera `Respawning` de `s` hasta verla limpia una vez.
+  ignora la bandera `Respawning` de `s` hasta verla limpia una vez. `fix.tick` es el tick
+  actual del servidor al enviarlo, también cuando el estado repuesto es una muestra vieja
+  (`envelope`): el cliente pone su reloj a partir de él, y así el salto lo deja pegado al
+  reloj del servidor en vez de atrasarlo lo que tuviera de antigüedad esa muestra.
 - **Salida.** El cliente no espera al evento `go`, que llega media ida y vuelta tarde y
   regalaría ese tiempo a los bots: en cada instantánea de `countdown` calcula
   `goTick = s.tick + ceil(race.phaseMs / TICK_MS)` y aplica las teclas desde ese tick local.

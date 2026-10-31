@@ -342,7 +342,11 @@ export type ServerMessage =
   | {
       t: 'welcome'
       id: number
-      /** Server tick at the moment the welcome was sent. */
+      /**
+       * Server loop tick at the moment the welcome was sent. It is the one tick every room
+       * counts in, never a per-room counter: a freshly built room has not stepped yet, and
+       * sending its own 0 here left v4 clients a million ticks behind until the first `fix`.
+       */
       tick: number
       /** Server clock in ms, the reference for all snapshot timestamps. */
       now: number
@@ -369,7 +373,10 @@ export type ServerMessage =
   /**
    * Moves the client's own car (v4). The client resets its vehicle to this position and
    * orientation, sets this velocity and charge, drops the samples it had not sent and
-   * reports again from `tick`, which is the local tick the state is valid at.
+   * reports again from `tick`, which is the local tick the state is valid at. `tick` is
+   * the server's current tick when the fix is sent, even when the state is an older
+   * accepted sample (`envelope`): the client re-seats its clock on it, so stamping the
+   * sample's own tick would set that clock back by the sample's age.
    */
   | { t: 'fix'; tick: number; pos: Vec3; rot: Quat; vel: Vec3; charge: number; reason: FixReason }
   | { t: 'ev'; e: GameEvent[] }
