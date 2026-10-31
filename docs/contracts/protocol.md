@@ -102,8 +102,12 @@ infracción y la muestra no se acepta. Tres infracciones en 5 s producen un `fix
 `envelope` al último estado aceptado y marcan la carrera del jugador como **no válida para
 records** (sí cuenta para la clasificación de la sala).
 
-1. **Velocidad**: módulo de `vel` menor o igual que el tope con turbo (`CAR.boostTopSpeed`)
-   más un 10 %; componente vertical acotada por propulsores y gravedad.
+1. **Velocidad**: módulo de `vel` menor o igual que el tope del turbo en el aire
+   (`CAR.airBoostTopSpeed`, 44 m/s) más un 10 %, es decir 48,4 m/s; componente vertical
+   acotada por propulsores y gravedad. El tope en pista (`CAR.maxSpeedBoost`, 40 m/s) no
+   sirve de referencia: el turbo en el aire empuja hasta 44 y la caída añade velocidad
+   vertical, y el harness mide 44,7 m/s honestos en el salto de City con turbo en el aire
+   y 44,2 en el sacacorchos.
 2. **Continuidad**: distancia entre dos muestras consecutivas menor o igual que la mayor de
    las dos velocidades (módulo) por el tiempo transcurrido entre sus ticks, más 0,1 m. El
    margen cubre el redondeo del cable (1 cm) y la aceleración dentro del intervalo; con
@@ -114,8 +118,11 @@ records** (sí cuenta para la clasificación de la sala).
    6 s seguidos. Fuera de eso no es infracción sino reaparición forzada, como hoy.
 4. **Controles**: los detecta el servidor con el segmento entre muestras consecutivas contra
    sus triggers, en orden, como hoy. Entre dos controles consecutivos tiene que pasar al menos
-   la distancia por la línea de carrera entre ellos dividida por el tope con turbo; un control
-   antes de tiempo no cuenta.
+   la distancia por la línea de carrera entre ellos, multiplicada por un factor de trazada
+   menor que 1 (cortar las curvas por dentro acorta el camino), dividida por los 48,4 m/s de
+   la regla 1; un control antes de tiempo no cuenta. El factor lo fija el servidor midiendo
+   la trazada más corta posible en los dos circuitos y queda escrito aquí con su medida
+   cuando T18 entregue.
 5. **Carga**: el servidor lleva su propio libro a partir de los bits `Boost` y `Thrust`
    recibidos, la regeneración y las placas que el segmento cruza; la carga informada no puede
    superar el libro en más de 0,05.
