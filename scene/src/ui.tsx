@@ -77,8 +77,8 @@ export type HudState = {
   trackMismatch: boolean
   /** Host of the race server this run picked, so it is never a guess which one you are on. */
   serverHost: string
-  /** Measurement line from the cannon spike; empty when it is not running. */
-  spike: string
+  /** Our own car's simulation figures, in preview only (see `index.ts`); empty otherwise. */
+  simDiag: string
   /** Every car on track, for the minimap. */
   blips: { id: number; x: number; z: number; mine: boolean }[]
   /** Where the next checkpoint is, so the map answers "where do I go now". */
@@ -149,7 +149,7 @@ export const hud: HudState = {
   extrapolationMs: 0,
   trackMismatch: false,
   serverHost: '',
-  spike: '',
+  simDiag: '',
   blips: [],
   nextCheckpoint: null,
   phase: 'lobby',
@@ -1886,8 +1886,8 @@ function ConnectionPill() {
   }
   return (
     <UiEntity uiTransform={{ flexDirection: 'column', alignItems: 'flex-end' }}>
-      {hud.spike !== '' ? (
-        <Label value={hud.spike} fontSize={11} color={CAPTION} textAlign="middle-right" textWrap="nowrap" />
+      {hud.simDiag !== '' ? (
+        <Label value={hud.simDiag} fontSize={11} color={CAPTION} textAlign="middle-right" textWrap="nowrap" />
       ) : null}
       {/* The host is worth a line where you set a race up, or when the connection fails. */}
       {(hud.phase === 'lobby' || bad) && hud.serverHost !== '' ? (
