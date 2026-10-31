@@ -120,8 +120,9 @@ records** (sí cuenta para la clasificación de la sala).
    recibidos, la regeneración y las placas que el segmento cruza; la carga informada no puede
    superar el libro en más de 0,05.
 6. **Reloj**: los ticks informados no pueden avanzar más deprisa que el reloj del servidor
-   en más de un 1 % medido sobre la última vuelta, ni ir más de `TICK_RATE` ticks por delante
-   del tick actual del servidor.
+   en más de un 2 % medido sobre la última vuelta, ni ir más de `TICK_RATE` ticks por delante
+   del tick actual del servidor. El 2 % deja aire sobre el 1 % con que el cliente corrige su
+   deriva: un reloj honesto que recupera retraso roza ese 1 % y no puede ser infracción.
 7. **Salida**: desde el `fix` de parrilla hasta el tick de GO del servidor, cada muestra
    queda a 0,2 m o menos en horizontal de la posición de ese `fix` (el coche se asienta en
    la suspensión, por eso no es cero). Las muestras con tick mayor o igual que el GO del
