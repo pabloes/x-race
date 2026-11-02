@@ -150,6 +150,14 @@ export class OwnCar {
   private ignoreRespawning = false
   /** Whether the last step held the car for a respawn, for the flags it is drawn with. */
   private respawning = false
+  /**
+   * The GO tick of this race, kept from the countdown snapshots: the keys wait for it even
+   * once a snapshot says `racing`. A clock that fell behind during the countdown (a stall)
+   * would otherwise report the car moving on ticks before the server's GO, which the server
+   * counts as a jumped start; waiting costs nothing on the lap, which is timed in our ticks.
+   * Null outside a race, and when we arrived too late to see the countdown.
+   */
+  private goTick: number | null = null
   private previous: OwnPose | null = null
   private current: OwnPose | null = null
 
@@ -180,6 +188,7 @@ export class OwnCar {
     this.awaitingFix = true
     this.pendingFix = null
     this.ignoreRespawning = false
+    this.goTick = null
     this.previous = null
     this.current = null
     this.dropped = 0
@@ -217,6 +226,8 @@ export class OwnCar {
     if (frame.active && !this.active) this.awaitingFix = true
     this.active = frame.active
     if (frame.active) this.ensureWorld(frame.track)
+    if (frame.phase === 'countdown' && frame.goTick !== null) this.goTick = frame.goTick
+    else if (frame.phase === 'lobby') this.goTick = null
 
     this.owed += (frame.dt / TICK_DT) * this.clockRate(frame.serverTick)
     let steps = Math.floor(this.owed)
@@ -301,11 +312,12 @@ export class OwnCar {
     this.respawning = held
 
     // The server's race, physically: in the lobby and through the countdown the car is
-    // simulated with the keys off until the GO tick (zero bits, not only `racing` false, as
-    // the server's battery regen reads the brake and throttle bits regardless); after the
-    // race the keys are read but do not drive, as on the server.
-    const racing =
-      frame.phase === 'racing' || (frame.phase === 'countdown' && frame.goTick !== null && this.tick >= frame.goTick)
+    // simulated with the keys off until our own GO tick, whatever phase the snapshots have
+    // reached by then (zero bits, not only `racing` false, as the server's battery regen
+    // reads the brake and throttle bits regardless); after the race the keys are read but do
+    // not drive, as on the server. Only a race whose countdown we never saw starts on `racing`.
+    const started = this.goTick !== null && this.tick >= this.goTick
+    const racing = frame.phase === 'racing' ? this.goTick === null || started : frame.phase === 'countdown' && started
     const bits = held ? 0 : racing || frame.phase === 'finished' ? frame.bits : 0
 
     const start = Date.now()
