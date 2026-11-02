@@ -83,24 +83,38 @@ export const WIRE_OWN_STATE_LENGTH = 19
   ignora la bandera `Respawning` de `s` hasta verla limpia una vez. `fix.tick` es el tick
   actual del servidor al enviarlo, también cuando el estado repuesto es una muestra vieja
   (`envelope`): el cliente pone su reloj a partir de él, y así el salto lo deja pegado al
-  reloj del servidor en vez de atrasarlo lo que tuviera de antigüedad esa muestra.
+  reloj del servidor en vez de atrasarlo lo que tuviera de antigüedad esa muestra. Al entrar
+  en una sala el servidor manda `welcome` y a continuación un `fix` de parrilla (al hueco, o
+  al aparcamiento si hay carrera en marcha); igual al volver de espectador. Las muestras que
+  aún venían por la red cuando salió el `fix` (tick menor o igual que `fix.tick`, o
+  posteriores que no siguen al estado del `fix`) se descartan sin infracción hasta la primera
+  que sí lo sigue; durante 2 s se acepta además un salto atrás a ese estado.
 - **Salida.** El cliente no espera al evento `go`, que llega media ida y vuelta tarde y
   regalaría ese tiempo a los bots: en cada instantánea de `countdown` calcula
   `goTick = s.tick + ceil(race.phaseMs / TICK_MS)` y aplica las teclas desde ese tick local.
   Antes, el controlador recibe entradas a cero y `in` lleva bits 0 (también en `lobby`).
   Tras `Finished` sigue mandando las teclas reales y simulando con `racing` falso, como
   hacía el servidor. El tick de GO del servidor es aquel en que la sala pasa a `racing`;
-  los dos pueden diferir en un tick de redondeo, y la regla 7 lo tolera.
+  los dos pueden diferir en un tick de redondeo, y la regla 7 lo tolera. El cliente no
+  aplica teclas antes de su `goTick` aunque una instantánea ya diga `racing`: si su reloj se
+  quedó atrás por un parón, sale tarde en tiempo real y recupera por la regla de deriva, en
+  vez de informar movimiento en ticks anteriores al GO (infracción de la regla 7, `fix` a la
+  parrilla y carrera fuera de records). Solo si no vio ninguna instantánea de `countdown`
+  arranca al ver `racing`.
 - Los demás coches, bots incluidos, llegan en `s` y se dibujan interpolados 100 ms atrás,
   como hoy. El propio ya no se interpola: se dibuja desde la simulación local, interpolando
   entre los dos últimos pasos fijos para que el render no vaya a 60 Hz a saltos.
 
 ### Validación por envolventes (v1)
 
-El servidor acepta cada muestra salvo que viole alguna de estas; una violación suma una
-infracción y la muestra no se acepta. Tres infracciones en 5 s producen un `fix` de tipo
-`envelope` al último estado aceptado y marcan la carrera del jugador como **no válida para
-records** (sí cuenta para la clasificación de la sala).
+El servidor acepta cada muestra salvo que viole alguna de estas; una muestra rechazada suma
+una sola infracción aunque rompa varias envolventes. Tres infracciones en 5 s producen un
+`fix` de tipo `envelope` al último estado aceptado. Una sola infracción ya marca la carrera
+del jugador como **no válida para records** (sí cuenta para la clasificación de la sala): el
+libro solo admite carreras en las que el servidor aceptó todas las muestras. Como las
+muestras llegan antes que sus teclas, el servidor espera hasta 6 ticks al `in` del tick de
+una muestra antes de juzgarla. El orden de llegada a meta se decide por el tiempo de carrera
+de cada coche en sus propios ticks, no por cuándo llega el informe al servidor.
 
 1. **Velocidad**: módulo de `vel` menor o igual que el tope del turbo en el aire
    (`CAR.airBoostTopSpeed`, 44 m/s) más un 10 %, es decir 48,4 m/s; componente vertical
@@ -119,13 +133,20 @@ records** (sí cuenta para la clasificación de la sala).
 4. **Controles**: los detecta el servidor con el segmento entre muestras consecutivas contra
    sus triggers, en orden, como hoy. Entre dos controles consecutivos tiene que pasar al menos
    la distancia por la línea de carrera entre ellos, multiplicada por un factor de trazada
-   menor que 1 (cortar las curvas por dentro acorta el camino), dividida por los 48,4 m/s de
-   la regla 1; un control antes de tiempo no cuenta. El factor lo fija el servidor midiendo
-   la trazada más corta posible en los dos circuitos y queda escrito aquí con su medida
-   cuando T18 entregue.
+   de 0,8 (cortar las curvas por dentro acorta el camino), dividida por los 48,4 m/s de la
+   regla 1; un control antes de tiempo no cuenta. Medida del factor (T18): la recta entre dos
+   controles consecutivos es como mucho un 21 % más corta que la línea (0,79 en Skyline 6→7,
+   0,80 en City 7→8); como ningún coche honesto pasa de 44 m/s, ningún tiempo honesto baja de
+   0,79 × 48,4 / 44 = 0,87 del de la línea a 48,4 m/s, y los bots en sus siete niveles no
+   bajan de 1,60. El 0,8 deja un 8 % bajo ese 0,87; con la continuidad a 0,1 m solo salta a
+   quien pasa de unos 50 m/s efectivos.
 5. **Carga**: el servidor lleva su propio libro a partir de los bits `Boost` y `Thrust`
    recibidos, la regeneración y las placas que el segmento cruza; la carga informada no puede
-   superar el libro en más de 0,05.
+   superar el libro en más de 0,05. El libro se reinicia con la carga informada en cada
+   muestra aceptada, para que el margen no se acumule, y arrastra las placas de los últimos
+   20 ticks (con 0,5 m de margen en la placa), porque el servidor ve la placa un poco antes
+   que el coche. Debilidad conocida: quien no gasta puede inflar la carga hasta el ritmo de
+   regeneración del derrape (0,25 por segundo), porque el libro regenera siempre al máximo.
 6. **Reloj**: los ticks informados no pueden avanzar más deprisa que el reloj del servidor
    en más de un 2 % medido sobre la última vuelta, ni ir más de `TICK_RATE` ticks por delante
    del tick actual del servidor. El 2 % deja aire sobre el 1 % con que el cliente corrige su
