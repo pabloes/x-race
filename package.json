@@ -16,6 +16,7 @@
     "test:features": "npm --prefix server run test:features",
     "test:stats": "npm --prefix server run test:stats",
     "test:decor": "npm --prefix server run test:decor",
+    "test:validation": "npm --prefix server run test:validation",
     "bot": "npm --prefix server run bot",
     "typecheck": "npm --prefix server run typecheck && npm --prefix scene run build",
     "pack:server": "rm -f caprover.tar && tar -cf caprover.tar --exclude='./caprover.tar' --exclude='./node_modules' --exclude='./*/node_modules' --exclude='./scene' --exclude='./.git' --exclude='./.idea' --exclude='./.claude' --exclude='./docs' --exclude='./server/dist' ."
