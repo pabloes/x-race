@@ -1,15 +1,16 @@
 /**
- * Car visuals, driven purely by interpolated snapshot state.
+ * Car visuals: every other car from interpolated snapshot state, our own from the scene's
+ * own simulation of it (`own-car.ts`), in the same shape.
  *
- * Each car is a root entity carrying the chassis transform straight from the server, with
+ * Each car is a root entity carrying the chassis transform, with
  * the body model, the four wheels and the thruster plumes parented to it so they follow
  * for free. Body, wheels and plumes are glTF files built by the Blender scripts in
  * `tesla-roadster-dcl/v2/scripts`. The plumes carry their own looping animation (gas core
  * pulsing, smoke puffs streaming out of each nozzle), so showing a jet is playing a clip
  * rather than moving anything from here.
  * The wheels read their own local Y from the per-wheel suspension travel in the snapshot
- * and spin/steer from the two angles the server sends, which is enough to make the car look
- * like it is reacting to the surface without the client simulating anything.
+ * and spin/steer from the two angles in the state, which is enough to make the car look
+ * like it is reacting to the surface without simulating anyone else's car.
  *
  * Three sets of nozzles, one per thing the car can do with its charge, so you can tell at a
  * glance which one is firing:
@@ -37,6 +38,9 @@ import {
   engine,
   Entity,
   GltfContainer,
+  Material,
+  MaterialTransparencyMode,
+  MeshRenderer,
   TextShape,
   Transform,
   VisibilityComponent
@@ -44,7 +48,7 @@ import {
 import { Color4, Quaternion } from '@dcl/sdk/math'
 import { CAR } from '../../shared/constants'
 import type { Vec3 } from '../../shared/math'
-import { CarFlag, type PlayerInfo } from '../../shared/protocol'
+import { CarFlag, type CarState, type PlayerInfo } from '../../shared/protocol'
 import type { SampledCar } from './net/snapshot-buffer'
 
 /**
@@ -394,4 +398,38 @@ export function dropMissing(present: Map<number, SampledCar>): void {
     engine.removeEntity(visual.label)
     cars.delete(id)
   }
+}
+
+/** The server's copy of our car, drawn beside ours when `SHOW_SERVER_GHOST` asks for it. */
+let ghost: Entity | null = null
+let ghostOn = false
+
+/**
+ * Draws `car` as a translucent box the size of the chassis collider, or hides it for null.
+ * A box rather than the model, so it can never be mistaken for a real car on the grid.
+ */
+export function renderGhost(car: CarState | null): void {
+  const on = car !== null
+  if (on && ghost === null) {
+    ghost = engine.addEntity()
+    Transform.create(ghost, {
+      scale: { x: CAR.halfExtents.x * 2, y: CAR.halfExtents.y * 2, z: CAR.halfExtents.z * 2 }
+    })
+    MeshRenderer.setBox(ghost)
+    Material.setPbrMaterial(ghost, {
+      albedoColor: Color4.create(0.2, 0.85, 1, 0.35),
+      transparencyMode: MaterialTransparencyMode.MTM_ALPHA_BLEND
+    })
+    VisibilityComponent.create(ghost, { visible: true })
+    ghostOn = true
+  }
+  if (ghost === null) return
+  if (ghostOn !== on) {
+    ghostOn = on
+    VisibilityComponent.getMutable(ghost).visible = on
+  }
+  if (car === null) return
+  const transform = Transform.getMutable(ghost)
+  transform.position = car.pos
+  transform.rotation = car.rot
 }
