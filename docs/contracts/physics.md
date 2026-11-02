@@ -184,29 +184,26 @@ Skyline 63.82 / 58.00 / 57.77 s, 0 reapariciones) es idéntica línea a línea, 
 
 ## Coste y cómo medirlo en QuickJS
 
-`scene/src/spike-cannon.ts` monta el mundo compartido del circuito activo con todas sus
-cajas estáticas y el coche real con el controlador compartido, lo conduce con teclas
-sintéticas siguiendo la línea de carrera (con un salto con propulsores y dos segundos de
-turbo cada diez) y lo avanza a 60 Hz. Cada 2 s escribe en el HUD, abajo a la derecha, y en
-consola: ms por paso (media y peor), % de CPU, coste de construir el mundo, cajas y fps.
+La medida la da el propio coche simulado de la escena (`scene/src/own-car.ts`): en preview,
+la línea de diagnóstico del HUD, abajo a la derecha, muestra ms por paso (media y peor),
+pasos descartados por el tope de 4 por frame, deriva del reloj en % y `fix` contados por
+motivo. Para medir basta `npm run scene` y leerla en el explorador en los dos circuitos; no
+hay nada que activar ni que volver a apagar.
 
-Para medir: poner `SPIKE_CANNON = true` en ese fichero, `npm run scene` (o desplegar a
-dev) y leer la línea del HUD en el explorador, en los dos circuitos. Volver a `false`
-antes de commitear.
-
-**Medida en QuickJS (30/10/2026, explorador de Decentraland en el portátil de Pablo, con
-el servidor local y la preview corriendo a la vez):**
+**Medida en QuickJS (30/10/2026, con el spike que precedió a `own-car.ts`, explorador de
+Decentraland en el portátil de Pablo, con el servidor local y la preview corriendo a la
+vez):**
 
 | | ms por paso | peor paso | CPU | construir el mundo | cajas |
 |---|---|---|---|---|---|
 | City, en carrera | 1.02 a 1.06 | 2 ms | 6.2 % | 15 ms | 426 |
 | City, en el lobby (cargando) | 1.40 | 22 ms | 8.0 % | 15 ms | 426 |
 
-El explorador corre la escena a 30 fps, así que el spike da dos pasos por frame. Con un
+El explorador corre la escena a 30 fps, así que el coche da dos pasos por frame. Con un
 milisegundo por paso el cliente simula su coche a 60 Hz con el mundo entero, sin recortar
 cajas por sector; Skyline tiene menos cajas (343) y no hace falta medirlo. El peor paso de
 22 ms fue uno, durante la carga de la escena; el bucle fijo del cliente acota los pasos
-por frame (4 en el spike) para que un parón así no se acumule.
+por frame a 4 para que un parón así no se acumule.
 
 Referencia en Node (V8 con JIT, el mismo portátil, cargado): un coche a ritmo de carrera
 cuesta unos 0,8 ms por paso en CITY y 0,6 en SKYLINE; construir el mundo, 12 y 15 ms. La

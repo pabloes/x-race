@@ -1,14 +1,16 @@
 # ELON RACE — Decentraland
 
-Carreras multijugador con **físicas autoritativas en servidor**: cannon-es a paso fijo de 60 Hz
-en Node, instantáneas a 30 Hz por WebSocket, e interpolación en el cliente de Decentraland.
+Carreras multijugador en **modo fantasma**: cada jugador simula su propio coche en la escena
+con el mismo código que el servidor (cannon-es a paso fijo de 60 Hz), y el servidor lleva la
+carrera, valida lo que cada cliente informa y lo corrige si hace falta. Los demás coches
+llegan en instantáneas a 30 Hz por WebSocket y se interpolan en el cliente de Decentraland.
 El escenario tiene rampas, obstáculos que hay que sobrevolar, barra de carga y una
 **carrera por el techo boca abajo**, el truco que Tesla enseñó con el Roadster.
 
 ```
 shared/    protocolo, constantes y trazado: la única fuente de verdad para ambos lados
-server/    simulación autoritativa (Node + cannon-es) + banco de pruebas y bots
-scene/     cliente Decentraland SDK7: solo dibuja lo que el servidor le dice
+server/    autoridad de la carrera (Node + cannon-es): valida los coches informados, simula los bots, banco de pruebas
+scene/     cliente Decentraland SDK7: simula su coche y dibuja el resto
 ```
 
 ## Arrancar
@@ -81,19 +83,24 @@ frame. El bucle corrige deriva: compara los ticks que *deberían* haber pasado c
 reloj monótono y ejecuta esa diferencia, con un tope de 8 para que un parón no se convierta
 en un pico de cien ticks. Cada 2 ticks serializa el mundo y lo difunde.
 
-**Entrada.** El cliente no simula nada, así que no hay nada que reconciliar. Sella cada
-muestra de entrada con el tick de servidor al que va destinada, adelantándose medio RTT más
-un colchón de 50 ms, y reenvía las últimas muestras en cada paquete. El servidor consume
-una por tick de una cola pequeña; si llega tarde, repite la última en vez de cortar el gas,
-y devuelve en cada instantánea el último tick consumido para que el cliente ajuste su
-adelanto. En pruebas locales la cola nunca se queda vacía (mediana de espera: 0 ticks).
+**Coche propio.** La escena simula su coche a 60 Hz con un acumulador y un tope de 4 pasos
+por frame, sobre un mundo con el circuito y nada más (los coches no chocan entre sí). Su
+tick arranca en el del `welcome` más media ida y vuelta medida, y se ajusta al reloj del
+servidor estirando o encogiendo el paso un 1 % como mucho, nunca a saltos. Cada paso va en
+`in` con su tick (con redundancia) y cada dos, el estado en `st`. El servidor no espera esas
+entradas para nada: lleva la carrera, comprueba lo informado por envolventes (velocidad,
+continuidad, posición, controles, carga, reloj y salida) y, cuando recoloca el coche
+(parrilla, reaparición, infracción), manda un `fix` que la escena aplica sin discutir. El
+código está en `scene/src/own-car.ts`, sin SDK; el contrato, en `docs/contracts/protocol.md`.
 
-**Render.** El cliente dibuja el instante `relojDelServidor - 100 ms`, deliberadamente en el
-pasado: a esa altura ya tiene dos instantáneas que lo rodean, así que **interpola entre dos
-estados conocidos** en vez de adivinar. Si una instantánea se pierde, extrapola con la
-última velocidad conocida, pero solo 250 ms; pasado eso el mundo se queda quieto en lugar de
-irse a un sitio inventado. Los relojes se alinean con ping/pong: el servidor devuelve la
-marca de tiempo del propio cliente, así que el RTT no depende de confiar en el reloj ajeno.
+**Render.** El cliente dibuja los demás coches en el instante `relojDelServidor - 100 ms`,
+deliberadamente en el pasado: a esa altura ya tiene dos instantáneas que lo rodean, así que
+**interpola entre dos estados conocidos** en vez de adivinar. Si una instantánea se pierde,
+extrapola con la última velocidad conocida, pero solo 250 ms; pasado eso el mundo se queda
+quieto en lugar de irse a un sitio inventado. Los relojes se alinean con ping/pong: el
+servidor devuelve la marca de tiempo del propio cliente, así que el RTT no depende de confiar
+en el reloj ajeno. El coche propio se dibuja desde la simulación local, interpolado entre los
+dos últimos pasos fijos.
 
 ## La miniatura
 
@@ -222,10 +229,11 @@ Cambiar de modo es **mudarse de sala**, no un ajuste: la conexión sale de una y
 otra, y recibe un `welcome` nuevo con otro id. Antes el modo era una propiedad de la única
 sala que había, de forma que un jugador se lo cambiaba a todos.
 
-Por eso el número de tick lo reparte el bucle en vez de contarlo cada sala: el cliente
-estampa sus entradas contra el *reloj* (`relojDelServidor / TICK_MS`), así que una sala
-recién creada que empezara a contar en cero vería todas esas entradas decenas de miles de
-ticks en el futuro y las tiraría.
+Por eso el número de tick lo reparte el bucle en vez de contarlo cada sala, y una sala
+recién creada recibe el tick del bucle antes de mandar su primer `welcome`: el reloj del
+coche propio arranca en ese tick más media ida y vuelta y sigue al del servidor, así que una
+sala que empezara a contar en cero dejaría al cliente un millón de ticks atrás (pasó, y lo
+arregló T18).
 
 `GET /health` informa de `rooms` además de `players`.
 
@@ -239,9 +247,10 @@ pequeña (chasis, ruedas, fuerzas) que `shared/physics/cannon.ts` implementa. En
 debajo. El reparto y la API están en `docs/contracts/physics.md`.
 
 **Por qué cannon-es.** Es JavaScript puro, así que la misma simulación corre también en la
-escena, donde el runtime es QuickJS sin WebAssembly. Es la base del modo en que cada cliente
-simula su propio coche (`scene/src/spike-cannon.ts` mide cuánto cuesta allí). Hoy el
-servidor sigue siendo la única autoridad y el cliente solo dibuja.
+escena, donde el runtime es QuickJS sin WebAssembly. Es la base del modo fantasma: cada
+cliente simula su propio coche (`scene/src/own-car.ts`; un paso cuesta 1 ms en QuickJS con
+el mundo entero de City) y el servidor solo simula los bots y valida lo demás
+(`server/src/reported-car.ts` sobre las envolventes de `server/src/envelopes.ts`).
 
 Trampas que costaron depuración y están documentadas en `shared/physics/cannon.ts`:
 
@@ -288,6 +297,12 @@ Verificado automáticamente:
 - **Escena**: compila y pasa el typecheck con el toolchain real; el explorador de escritorio
   de Decentraland la carga, se conecta por WebSocket, entra en la sala, envía entradas y
   recibe instantáneas, sin ningún error de JS en su log.
+- **Validación**: `npm run test:validation`, 56 comprobaciones: vueltas honestas sin una
+  infracción en los dos circuitos, los 36 escenarios de features informados como muestras sin
+  romper ninguna envolvente, cada una de las seis trampas dispara la suya y tres infracciones
+  traen el `fix`, un control adelantado no cuenta, y el `welcome.tick` de una sala nueva. En
+  red con 200 ms de lag y 40 de jitter, cuatro clientes v4 honestos acaban su carrera con 0
+  infracciones y `CHEAT=speed|teleport|clock|charge|cp|jumpstart npm run bot` produce `fix`.
 
 No verificado, hace falta alguien delante del explorador:
 
@@ -303,9 +318,10 @@ hacia la red privada, y el build WASM necesita aislamiento COOP/COEP, que exige 
 que el servidor de previsualización no envía. Para pulsar teclas hay que usar el cliente de
 escritorio, que sí carga la escena sin problemas.)
 
-El piloto automático en red (`npm run bot`) conduce desde instantáneas de 120 ms de
-antigüedad, lo que a 22 m/s son casi 4 m de retraso de dirección, así que va bastante peor
-que el del banco de pruebas offline. Es una limitación de ese piloto, no del juego.
+El piloto automático en red (`npm run bot`) es un cliente v4 de verdad: simula su coche con
+el controlador compartido, manda `in` y `st`, aplica los `fix` y, con `CHEAT=<tipo>`, rompe
+una envolvente a propósito. En el servidor, `LOG_INFRACTIONS=1` imprime cada muestra
+rechazada con su motivo y sus cifras, y `LOG_INPUT=1` lo aceptado y lo rechazado por jugador.
 
 ## Decisiones que conviene conocer
 
@@ -356,7 +372,7 @@ El registro guarda las últimas 300 carreras; las más viejas se caen por el fin
 **Latencia.** Cada participante humano lleva su ping de la carrera: la mediana (lo típico) y
 el percentil 95 (los malos momentos) de los RTT que su cliente midió con los ping/pong de
 sincronización de reloj, uno cada 2 s desde la cuenta atrás. Lo mide el cliente, que ya lo
-necesita para adelantar sus entradas, y lo manda en cada `ping`; el servidor no lo verifica
+necesita para arrancar y mantener su reloj de ticks, y lo manda en cada `ping`; el servidor no lo verifica
 porque falsearlo no da nada.
 
 **Récords.** Encima del registro, una tabla por circuito e intervalo

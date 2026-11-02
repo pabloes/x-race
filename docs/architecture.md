@@ -9,11 +9,19 @@ documento resume la estructura y describe la que se está construyendo (octubre 
 shared/     protocolo (protocol.ts), constantes (constants.ts), circuitos (tracks/), math.ts,
             motor físico cannon-es (physics/cannon.ts tras physics/types.ts, createWorld en
             physics/index.ts), controlador del coche (car-controller.ts), triggers (geometry.ts)
-server/     bucle a 60 Hz, salas (rooms.ts, room.ts), reglas de carrera por coche (car-sim.ts,
-            sobre el controlador compartido), bots, tests y stats
-scene/      cliente SDK7: red (net/), coche (car.ts), cámara (camera.ts), circuito
-            (track-render.ts), HUD y menú (ui.tsx), audio, derrapes, entrada
+server/     bucle a 60 Hz, salas (rooms.ts, room.ts), reglas de carrera (RaceCar en car-sim.ts)
+            sobre el coche informado de cada humano (reported-car.ts, envolventes en
+            envelopes.ts) o el bot simulado (CarSim), cliente v4 de pruebas (sim-client.ts,
+            test-client.ts con CHEAT), tests (validation-tests.ts, feature-tests.ts) y stats
+scene/      cliente SDK7: su coche simulado (own-car.ts), red (net/), coche (car.ts), cámara
+            (camera.ts), circuito (track-render.ts), HUD y menú (ui.tsx), audio, derrapes, entrada
 ```
+
+- Protocolo v4 (modo fantasma, desde el 02/11/2026 en `dev`): la escena simula su coche y lo
+  informa (`st`); el servidor lleva la carrera, simula solo los bots, valida lo informado por
+  envolventes y corrige con `fix`. Sin colisión entre coches. Contrato:
+  `docs/contracts/protocol.md`, revisión v4. Diagnóstico en el servidor: `LOG_INFRACTIONS=1`
+  imprime cada muestra rechazada; `LOG_INPUT=1`, lo aceptado y lo rechazado por jugador.
 
 - Una sala multijugador compartida y una sala propia por jugador en SOLO. Fases de sala:
   `lobby` → `countdown` → `racing` → `finished`.

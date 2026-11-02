@@ -31,26 +31,9 @@ export const SNAPSHOT_MS = 1000 / SNAPSHOT_RATE
  * plus the expected jitter.
  */
 export const INTERPOLATION_DELAY_MS = 100
-/**
- * Your own car is rendered much closer to the present than everyone else's.
- *
- * Remote cars need the full delay: there is nothing to do about their latency but hold
- * two snapshots and interpolate. Your car is different — you are the one pressing the
- * key, so the delay is felt directly as sluggish steering. At 40 ms the buffer is
- * extrapolating a little more often, which costs a touch of smoothness on your own car
- * and buys back 80 ms of response.
- *
- * This is not client-side prediction. Predicting properly means running the same vehicle
- * physics locally and reconciling; the engine is plain JavaScript so the scene can run it,
- * but that is still to be built (`scene/src/spike-cannon.ts` is where it starts). Until
- * then, what is left is to stop rendering your own car further in the past than necessary.
- *
- * 25 ms rather than 40 now that the dead reckoning continues the car's rotation as well as
- * its position: the stutter that made a short delay expensive is gone, so the delay can
- * come down. Watch `ext` in the HUD — it is how far past the newest snapshot the render
- * ran, and if it sits above a snapshot interval this is too low.
- */
-export const LOCAL_INTERPOLATION_DELAY_MS = 25
+// Your own car is not interpolated at all since protocol v4: the scene simulates it and
+// draws it from the local fixed step (`scene/src/own-car.ts`), so the delay above is only
+// for everyone else's car.
 /** When snapshots stop arriving, the client dead-reckons at most this long before freezing. */
 export const MAX_EXTRAPOLATION_MS = 250
 /** Snapshots older than this are dropped from the jitter buffer. */
@@ -63,12 +46,6 @@ export const INPUT_RATE = 60
 export const INPUT_MS = 1000 / INPUT_RATE
 /** Each packet repeats the last N inputs so a single lost packet never starves the sim. */
 export const INPUT_REDUNDANCY = 3
-/**
- * Fixed cushion added to half the round trip when stamping an input with the tick it is
- * meant for. It only has to cover network jitter; every millisecond here is a millisecond
- * of input delay, so it is kept tight and the redundancy above covers the odd late packet.
- */
-export const INPUT_LEAD_CUSHION_MS = 8
 /** Inputs that arrive more than this late are discarded (the server already moved on). */
 export const MAX_INPUT_LAG_TICKS = 20
 /** How long the server keeps reusing the last known input before treating the car as idle. */
