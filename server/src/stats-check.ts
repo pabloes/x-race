@@ -62,6 +62,8 @@ try {
   // The same driver twice today: only the better time stands.
   stats.recordRace(race(0, 'city', 3, [driver('today', 24_500, 73_500)]))
   stats.recordRace(race(0, 'skyline', 1, [driver('sky', 30_000, 31_000)]))
+  // Faster than anyone, but the server turned some of its reports down: no records.
+  stats.recordRace(race(0, 'skyline', 1, [driver('flagged', 10_000, 11_000, { infractions: 3 })]))
   stats.recordRace(race(0, 'city', 5, [driver('long', 25_000, 130_000)]))
 
   const names = (track: 'city' | 'skyline', metric: string, range: Parameters<Stats['records']>[2], s = stats) =>
@@ -86,6 +88,7 @@ try {
   check('one line per driver, at their best', mine.length === 1 && mine[0].ms === 73_500, `${mine.map((m) => m.ms).join(', ')}`)
   expect('race totals are per lap count', names('city', 'race-5', 'all'), ['long'])
   expect('circuits are kept apart', names('skyline', 'race-1', 'all'), ['sky'])
+  check('a driver with infractions is not in the book', !names('skyline', 'lap', 'all').includes('flagged'))
   check('race lengths with times are listed', JSON.stringify(stats.raceMetrics('city')) === '["race-3","race-5"]')
 
   // Fifteen drivers on one day: ten places, and today's faster lap ahead of them all.
@@ -116,6 +119,7 @@ try {
   check('times read 0:24.21', page.includes('0:24.21'))
   check('the range and circuit links are there', page.includes('/stats?track=skyline&amp;range=week') && page.includes('ALL TIME'))
   check('boards for 1, 3 and 5 laps', ['1 lap<', '3 laps', '5 laps'].every((t) => page.includes(t)))
+  check('the race log marks the driver with infractions', page.includes('3 infractions, no records'))
   const defaults = statsPage(stats, 'cannon-es', 1, 0)
   check('no query: CITY, all time', defaults.includes('ancient'))
 } finally {

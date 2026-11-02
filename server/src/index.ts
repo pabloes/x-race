@@ -151,7 +151,10 @@ async function main(): Promise<void> {
                 `delta=${first ? first[0] - room.currentTick : '-'}`
             )
           }
-          if (Array.isArray(message.i)) room.onInputs(playerId, message.i)
+          room.onInputs(playerId, message.i)
+          break
+        case 'st':
+          room.onSamples(playerId, message.s)
           break
         case 'ready':
           room.onReady(playerId, Boolean(message.ready))
@@ -201,7 +204,7 @@ async function main(): Promise<void> {
       })
     })
 
-    // Liveness only: clients send inputs at 30 Hz, so silence means the socket is gone.
+    // Liveness only: clients send inputs at 60 Hz and their state at 30, so silence means the socket is gone.
     // Clock sync is client-driven via ping/pong, not from here.
     const heartbeat = setInterval(() => {
       if (!alive) return

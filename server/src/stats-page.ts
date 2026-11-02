@@ -29,7 +29,7 @@ const STYLE = `
   td { padding: 8px 10px 8px 0; border-bottom: 1px solid #141a26; vertical-align: top }
   .addr { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; color: #c7d2e4 }
   .muted { color: #6b7a93 } .guest { color: #7f8da8; font-style: italic }
-  .win { color: #ffd84d } .empty { color: #7f8da8; padding: 14px 0 }
+  .win { color: #ffd84d } .flag { color: #ff6b6b } .empty { color: #7f8da8; padding: 14px 0 }
   .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 10px }
   .tabs a { color: #c7d2e4; text-decoration: none; padding: 5px 12px; border-radius: 999px;
             border: 1px solid #1f2836; font-size: 13px; letter-spacing: .06em }
@@ -145,9 +145,13 @@ export function statsPage(
           const name = `${escape(p.name)}${tag}`
           const place = p.rank === 1 ? `<span class="win">1.</span>` : `${p.rank}.`
           const ping = p.rtt ? ` · ping ${p.rtt.median} ms <span class="muted">(p95 ${p.rtt.p95})</span>` : ''
+          // Not in the record book: the server could not accept some of what this client said.
+          const flagged = p.infractions
+            ? ` · <span class="flag">${p.infractions} infraction${p.infractions === 1 ? '' : 's'}, no records</span>`
+            : ''
           return `<div>${place} ${name} — ${who} · ${p.laps} lap(s) · best ${lap(p.bestLapMs)} · ${p.score} pts${ping}${
             p.finished ? '' : ' · <span class="muted">unfinished</span>'
-          }</div>`
+          }${flagged}</div>`
         })
         .join('')
       return `<tr>

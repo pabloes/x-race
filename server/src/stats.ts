@@ -43,6 +43,12 @@ export type Participant = {
    * before it was recorded.
    */
   rtt?: { median: number; p95: number; samples: number }
+  /**
+   * Reports the server could not accept during the race (protocol v4: the client simulates
+   * its own car and the server checks it). Any at all keeps the race out of the record book;
+   * the race still counts for the room. Missing for bots and in races logged before v4.
+   */
+  infractions?: number
 }
 
 export type RaceRecord = {
@@ -216,12 +222,15 @@ export class Stats {
     return [...laps].sort((a, b) => a - b).map((n) => `race-${n}`)
   }
 
-  /** A race's times into the book. Bots are not drivers; unfinished races have no total. */
+  /**
+   * A race's times into the book. Bots are not drivers, a driver whose reports broke the
+   * server's envelopes is not trusted with a time, and unfinished races have no total.
+   */
   private enterRecords(record: RaceRecord): boolean {
     const track: TrackId = record.track && isTrackId(record.track) ? record.track : 'city'
     let changed = false
     for (const p of record.participants) {
-      if (p.bot) continue
+      if (p.bot || (p.infractions ?? 0) > 0) continue
       const base = { track, name: p.name, address: p.address, at: record.endedAt, mode: record.mode }
       if (p.bestLapMs > 0) changed = this.enter({ ...base, metric: 'lap', ms: p.bestLapMs }) || changed
       if (p.finished && p.totalMs && p.totalMs > 0) {

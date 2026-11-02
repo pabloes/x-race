@@ -14,6 +14,7 @@
     "test:features": "tsx src/feature-tests.ts",
     "test:stats": "tsx src/stats-check.ts",
     "test:decor": "tsx src/decor-check.ts",
+    "test:validation": "tsx src/validation-tests.ts",
     "test:editor": "tsx ../scene/tools/modular/check.ts"
   },
   "dependencies": {
