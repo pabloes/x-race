@@ -2131,6 +2131,12 @@ function MobileControls() {
   )
 }
 
+/**
+ * The in-world track editor (Codex, 2026-10-26) has no entry point until its UX is designed:
+ * its button sat under Skip and a spectator pressed it by mistake. The module stays, dormant.
+ */
+const TRACK_EDITOR = false
+
 function Hud() {
   screen = screenLayout()
   return (
@@ -2154,7 +2160,7 @@ function Hud() {
       <WayBackArrow />
       <Toast />
       <LeaveConfirmation />
-      {hud.phase === 'lobby' && <EditorEntry />}
+      {TRACK_EDITOR && hud.phase === 'lobby' && <EditorEntry />}
     </UiEntity>
   )
 }
