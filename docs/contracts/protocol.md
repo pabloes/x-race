@@ -48,8 +48,18 @@ export const WIRE_OWN_STATE_LENGTH = 19
 ```
 
 - `tick` es el tick de la simulación local, que arranca en `welcome.tick` más media ida y
-  vuelta y avanza uno por paso fijo. El cliente no lo reajusta a saltos: corrige la deriva
-  frente al reloj del servidor estirando o encogiendo el paso un 1 % como mucho.
+  vuelta y avanza uno por paso fijo. El tiempo del acumulador se mide con reloj de pared
+  (`Date.now()`), no con el `dt` del explorador, que tras un parón llega recortado. El
+  cliente corrige la deriva frente al reloj del servidor estirando o encogiendo el paso un
+  1 % como mucho, y además salta, solo hacia delante: los pasos que un frame debe por encima
+  del tope por frame se saltan sin simularlos (el tick avanza, el coche se queda donde
+  estaba, que es lo que pasó durante el parón, y de esos ticks no se informa nada), y si el
+  reloj de ping muestra el tick local más de 30 ticks por detrás del servidor, el tick salta
+  al del servidor del mismo modo. Nunca hacia atrás. Un salto hacia delante no favorece a
+  nadie: la vuelta se mide en ticks del cliente y el salto solo le añade tiempo. (Visto el
+  02/11/2026 con el `dt` del explorador y los pasos descartados en vez de saltados: la
+  escena quedó 308 ticks por detrás con la corrección clavada en +1 % y el coche iba a
+  cámara lenta.)
   `welcome.tick` es el tick del bucle del servidor, el mismo para todas las salas; una sala
   recién creada no tiene tick propio y no puede mandar 0 (fallo visto el 31/10/2026: el
   cliente arrancaba un millón de ticks atrás hasta el primer `fix`).
@@ -147,10 +157,13 @@ de cada coche en sus propios ticks, no por cuándo llega el informe al servidor.
    20 ticks (con 0,5 m de margen en la placa), porque el servidor ve la placa un poco antes
    que el coche. Debilidad conocida: quien no gasta puede inflar la carga hasta el ritmo de
    regeneración del derrape (0,25 por segundo), porque el libro regenera siempre al máximo.
-6. **Reloj**: los ticks informados no pueden avanzar más deprisa que el reloj del servidor
-   en más de un 2 % medido sobre la última vuelta, ni ir más de `TICK_RATE` ticks por delante
-   del tick actual del servidor. El 2 % deja aire sobre el 1 % con que el cliente corrige su
-   deriva: un reloj honesto que recupera retraso roza ese 1 % y no puede ser infracción.
+6. **Reloj**: al juzgarse, el tick de la muestra queda entre el tick actual del servidor
+   menos 120 y el tick actual del servidor más 60. No hay límite de ritmo: un salto hacia
+   delante tras un parón es legítimo (arriba) y solo añade tiempo a la vuelta. El límite
+   inferior es el que impide conducir a cámara lenta: quien simule despacio tiene que saltar
+   hacia delante cada 2 s como mucho, y cada salto devuelve a la vuelta el tiempo que la
+   cámara lenta le ahorró. Fuera de la ventana, infracción, y el `fix` de envolvente que
+   sigue (último estado aceptado sellado con el tick actual) resitúa el reloj del cliente.
 7. **Salida**: desde el `fix` de parrilla hasta el tick de GO del servidor, cada muestra
    queda a 0,2 m o menos en horizontal de la posición de ese `fix` (el coche se asienta en
    la suspensión, por eso no es cero). Las muestras con tick mayor o igual que el GO del
