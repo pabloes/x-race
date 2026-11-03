@@ -250,7 +250,7 @@ export class Room {
 
   /** A client's report of its own car; checked as the room's ticks reach it. */
   onSamples(id: number, samples: unknown): void {
-    this.players.get(id)?.car.onSamples(samples, this.tick)
+    this.players.get(id)?.car.onSamples(samples)
   }
 
   private sendFix(player: Player, fix: Fix): void {

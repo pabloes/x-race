@@ -69,17 +69,14 @@ export const TOLERANCE = {
    */
   creditCarryTicks: 20,
   /**
-   * Envelope 6, clock: the client's ticks may run this much faster than the server's over
-   * the current lap, plus `clockJitterTicks` for the arrival jitter of the two samples the
-   * window is measured between, once the window is at least `clockMinWindowTicks` long. The
-   * client corrects its drift by up to 1 %, so an honest clock catching up runs at 1 %, and
-   * the envelope leaves room over that.
+   * Envelope 6, clock: when it is judged, a sample's tick is within this window of the
+   * room's. No limit on the rate: after a stall the client skips forward, which only adds
+   * time to its lap. The lower bound is what stops driving in slow motion: a client that
+   * simulates slowly has to skip forward every two seconds at most, and every skip gives
+   * back the time the slow motion saved.
    */
-  clockRate: 1.02,
-  clockJitterTicks: 8,
-  clockMinWindowTicks: 5 * TICK_RATE,
-  /** Envelope 6: how far ahead of the server's tick a sample may be stamped. */
   maxLeadTicks: TICK_RATE,
+  maxLagTicks: 2 * TICK_RATE,
   /**
    * Envelope 7, the start: from the grid fix to the GO the car stays within this of its slot,
    * across the ground (it settles on its springs, so not zero). Samples from
@@ -92,11 +89,13 @@ export const TOLERANCE = {
   infractionsForFix: 3,
   infractionWindowMs: 5000,
   /**
-   * How long a sample waits for the `in` that carries its tick's keys. The client sends its
-   * state inside the step and its keys at the end of the frame, so the keys trail the state
-   * by a frame; past this the sample is judged on the keys the server has.
+   * How long a sample waits for the `in` that carries its tick's keys, in ms of the room's
+   * clock. The client sends its state inside the step and its keys at the end of the frame,
+   * so the keys trail the state by a frame; past this the sample is judged on the keys the
+   * server has. Wall time and not ticks: catching up after a stall the room runs several
+   * ticks back to back, and the `in` already waiting behind them must still count.
    */
-  sampleWaitTicks: 6,
+  sampleWaitMs: 100,
   /**
    * After a client takes a `fix`, samples from before it took it may still be on the wire.
    * For this long a sample that does not follow the last accepted one but does follow the

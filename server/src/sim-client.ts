@@ -30,8 +30,8 @@ import {
 import { checkpointsOf, isTrackId, TRACK_IDS, trackById, type Track, type Trigger } from '../../shared/tracks'
 import { BOT_SKILLS, BotDriver } from './bot-driver'
 
-export type Cheat = 'speed' | 'teleport' | 'clock' | 'charge' | 'cp' | 'jumpstart'
-export const CHEATS: Cheat[] = ['speed', 'teleport', 'clock', 'charge', 'cp', 'jumpstart']
+export type Cheat = 'speed' | 'teleport' | 'clock' | 'charge' | 'cp' | 'jumpstart' | 'slowmo'
+export const CHEATS: Cheat[] = ['speed', 'teleport', 'clock', 'charge', 'cp', 'jumpstart', 'slowmo']
 /** CHEAT=jumpstart: the keys go on this long before the GO. */
 const JUMPSTART_TICKS = 2 * TICK_RATE
 
@@ -63,6 +63,7 @@ export class SimClient {
   private nextCp = 0
   private cpCount = -1
   private lastCheatTick = 0
+  private slowmo = 0
 
   readonly stats = {
     fixes: { grid: 0, respawn: 0, envelope: 0 } as Record<FixReason, number>,
@@ -152,9 +153,21 @@ export class SimClient {
     this.driver.follow(track.centreline)
   }
 
+  /**
+   * Moves the clock on by `ticks` without simulating them, as the scene does after a stall:
+   * the car stays where it was, which is what happened while nothing ran, and nothing is
+   * reported for those ticks. Only ever forward.
+   */
+  skip(ticks: number): void {
+    if (this.tick === null || ticks <= 0) return
+    this.tick += ticks
+  }
+
   /** One fixed tick, in the server's order: input, controller (`step` or `hold`), world. */
   step(): void {
     if (this.tick === null) return
+    // CHEAT=slowmo: half the steps it is asked for, and never a skip to make up for it.
+    if (this.cheat === 'slowmo' && this.slowmo++ % 2 === 1) return
     const c = this.controller
     const world = this.world
     const fix = this.pendingFix

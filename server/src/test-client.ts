@@ -7,13 +7,17 @@
  *   npm run bot -- 2 60 city     # two bots that vote for a circuit in the lobby
  *   SERVER=ws://host:8787 npm run bot
  *   START=1 npm run bot -- 4 100 # each bot runs one-lap races back to back
- *   CHEAT=speed npm run bot      # break an envelope on purpose: speed, teleport, clock, charge, cp, jumpstart
+ *   CHEAT=speed npm run bot      # break an envelope on purpose: speed, teleport, clock, charge, cp, jumpstart, slowmo
  *
  * The car is `SimClient`: the shared controller over its own world, the local tick, `in`
  * and `st`, and every `fix` applied as the scene applies it, so if the server judges an
  * honest client wrongly it shows up here first, as an envelope fix, with no explorer in the
- * loop. The clock starts from the server's, measured with the same ping the scene uses, and
- * is held to it as the scene holds it: the step stretched or squeezed by up to 1 %.
+ * loop. The clock follows the server's as the scene's does: the step stretched or squeezed by
+ * up to 1 %, and a skip forward after a stall. What it follows is not the ping's estimate
+ * (half the round trip either way) but a lower bound: the newest tick the server has sent,
+ * plus the time since it arrived, keeping the best of them. On a loaded machine a round trip
+ * of seconds is lopsided, the ping's estimate lands ahead of the server, and a clock that
+ * never steps back is then stuck past the server's window (envelope 6).
  */
 
 import WebSocket from 'ws'
@@ -28,6 +32,8 @@ const CHEAT = process.env.CHEAT as Cheat | undefined
 if (CHEAT !== undefined && !CHEATS.includes(CHEAT)) throw new Error(`unknown CHEAT '${CHEAT}'; known: ${CHEATS.join(', ')}`)
 /** Most fixed steps one timer callback may run, so a stall cannot snowball. */
 const MAX_STEPS_PER_CALLBACK = 8
+/** The scene's jump: this far behind the server's clock, the tick skips forward to it. */
+const JUMP_BEHIND_TICKS = 30
 /** The scene's drift correction: up to 1 %, past a tick of error, 0.5 % per tick beyond. */
 const MAX_DRIFT_CORRECTION = 0.01
 const DRIFT_DEADBAND_TICKS = 1
@@ -36,12 +42,13 @@ const DRIFT_GAIN = 0.005
 class Bot {
   private socket: WebSocket
   private readonly sim: SimClient
-  /** serverNow ≈ localNow + clockOffset. */
-  private clockOffset = 0
+  /**
+   * The server's tick is at least `(localNow + tickOffset) / TICK_MS`: the most of
+   * `tick * TICK_MS - receivedAt` over every message that carried one.
+   */
+  private tickOffset = -Infinity
   private rtt = 80
   private pinged = false
-  private welcomeTick: number | null = null
-  private welcomeAt = 0
   private lastRunAt = 0
   /** Steps owed, fractional. */
   private owed = 0
@@ -87,28 +94,32 @@ class Bot {
     if (this.socket.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(message))
   }
 
-  /**
-   * The fixed steps that are due. The clock starts once the round trip is measured, on the
-   * welcome's tick plus half of it plus the time since, as the scene starts it.
-   */
+  /** The fixed steps that are due, from the welcome on. */
   private run(): void {
     const now = Date.now()
     if (this.sim.tick === null) {
-      if (this.welcomeTick === null || !this.pinged) return
-      this.sim.startClock(this.welcomeTick + Math.ceil((this.rtt / 2 + now - this.welcomeAt) / TICK_MS))
+      if (!Number.isFinite(this.tickOffset)) return
+      this.sim.startClock(Math.ceil((now + this.tickOffset) / TICK_MS))
       this.lastRunAt = now
       this.owed = 0
       return
     }
-    const error = (now + this.clockOffset) / TICK_MS - (this.sim.tick - 1 + this.owed)
+    let error = (now + this.tickOffset) / TICK_MS - (this.sim.tick - 1 + this.owed)
+    // Far behind (a stall, a slow machine): skip forward to the server's tick, as the scene
+    // does. A slow-motion cheat would not.
+    if (error > JUMP_BEHIND_TICKS && this.sim.cheat !== 'slowmo') {
+      this.sim.skip(Math.floor(error))
+      error -= Math.floor(error)
+    }
     const beyond = Math.sign(error) * Math.max(0, Math.abs(error) - DRIFT_DEADBAND_TICKS)
     const rate = 1 + clamp(beyond * DRIFT_GAIN, -MAX_DRIFT_CORRECTION, MAX_DRIFT_CORRECTION)
     this.owed += ((now - this.lastRunAt) / TICK_MS) * rate
     this.lastRunAt = now
     let steps = Math.floor(this.owed)
-    // Past the cap the steps are dropped, not owed: the clock falls behind and the drift
-    // correction brings it back, which is what the scene does.
+    // Past the cap the steps are skipped, not simulated: the tick moves on and the car stays
+    // where it was, which is what the scene does.
     if (steps > MAX_STEPS_PER_CALLBACK) {
+      this.sim.skip(steps - MAX_STEPS_PER_CALLBACK)
       this.owed -= steps - MAX_STEPS_PER_CALLBACK
       steps = MAX_STEPS_PER_CALLBACK
     }
@@ -124,11 +135,11 @@ class Bot {
     switch (message.t) {
       case 'welcome':
         this.stats.joined = true
-        this.welcomeTick = message.tick
-        this.welcomeAt = Date.now()
+        this.tickOffset = Math.max(this.tickOffset, message.tick * TICK_MS - Date.now())
         break
       case 's': {
         const at = Date.now()
+        this.tickOffset = Math.max(this.tickOffset, message.tick * TICK_MS - at)
         if (this.stats.lastSnapshotAt > 0) this.stats.gaps.push(at - this.stats.lastSnapshotAt)
         this.stats.lastSnapshotAt = at
         this.stats.snapshots++
@@ -159,11 +170,10 @@ class Bot {
         if (process.env.LOG_EVENTS === '1') console.log(`  [${this.name}] fix ${message.reason} at tick ${message.tick}`)
         break
       case 'pong': {
-        // Round trip measured end to end, then the offset between the two clocks.
+        // Round trip measured end to end, for the stats and the ping's `rtt`.
         const rtt = Date.now() - message.clientTime
         this.rtt = this.pinged ? this.rtt * 0.8 + rtt * 0.2 : rtt
         this.pinged = true
-        this.clockOffset = message.serverNow + this.rtt / 2 - Date.now()
         this.stats.rtt.push(rtt)
         break
       }

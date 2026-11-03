@@ -24,7 +24,7 @@
  * since a client can say anything about itself. The criteria are under `observe`.
  */
 
-import { CHARGE, TICK_DT, TICK_MS, TICK_RATE, TRICK } from '../../shared/constants'
+import { CHARGE, SNAPSHOT_RATE, TICK_DT, TICK_MS, TICK_RATE, TRICK } from '../../shared/constants'
 import type { CarHappening } from '../../shared/car-controller'
 import {
   clamp,
@@ -56,6 +56,8 @@ import { checkpointMinTicks, insideBox, MAX_REGEN_PER_SECOND, segmentEntry, TOLE
 const UP: Vec3 = { x: 0, y: 1, z: 0 }
 const FORWARD: Vec3 = { x: 0, y: 0, z: 1 }
 const TWO_PI = Math.PI * 2
+/** Steps between two of the client's reports: it sends its state at the snapshot rate. */
+const STEPS_PER_SAMPLE = TICK_RATE / SNAPSHOT_RATE
 /** Where a spectator's car is kept: out of the world, where nothing can reach it. */
 export const PARK_POS: Vec3 = { x: -200, y: -60, z: -200 }
 
@@ -64,7 +66,7 @@ export type Infraction = 'speed' | 'continuity' | 'checkpoint' | 'charge' | 'clo
 /** What the room tells the car every tick. */
 export type RoomClock = { tick: number; nowMs: number; racing: boolean }
 
-type Sample = OwnState & { /** Room tick it arrived on. */ arrival: number }
+type Sample = OwnState & { /** Room clock when the room first saw it waiting, in ms. */ seenMs?: number }
 
 /** What the server has seen of the car across samples, for its points and its battery. */
 type Watch = {
@@ -129,8 +131,6 @@ export class ReportedCar extends RaceCar {
   /** Rewards credited lately, by the tick of the sample they came with: see `chargeBound`. */
   private credits: { tick: number; amount: number }[] = []
   private watch: Watch = freshWatch()
-  /** The client and room ticks the clock rate is measured from: the start of the lap. */
-  private clockAnchor: { client: number; server: number } | null = null
   /** Room clock of the infractions in the last `infractionWindowMs`. */
   private recent: number[] = []
   private parked = false
@@ -253,7 +253,7 @@ export class ReportedCar extends RaceCar {
     }
   }
 
-  onSamples(wire: unknown, roomTick: number): void {
+  onSamples(wire: unknown): void {
     if (!Array.isArray(wire) || this.parked) return
     for (const w of wire) {
       if (!wellFormed(w)) {
@@ -262,7 +262,7 @@ export class ReportedCar extends RaceCar {
       }
       const s = decodeOwnState(w)
       if (s.tick <= this.state.tick || s.tick <= this.judged || this.queue.some((q) => q.tick === s.tick)) continue
-      this.queue.push({ ...s, arrival: roomTick })
+      this.queue.push({ ...s })
     }
     this.queue.sort((a, b) => a.tick - b.tick)
     if (this.queue.length > TOLERANCE.maxQueuedSamples) this.queue.splice(0, this.queue.length - TOLERANCE.maxQueuedSamples)
@@ -284,7 +284,8 @@ export class ReportedCar extends RaceCar {
     }
     while (this.queue.length > 0) {
       const s = this.queue[0]
-      if (this.newestInput < s.tick && clock.tick - s.arrival < TOLERANCE.sampleWaitTicks) break
+      s.seenMs ??= clock.nowMs
+      if (this.newestInput < s.tick && clock.nowMs - s.seenMs < TOLERANCE.sampleWaitMs) break
       this.queue.shift()
       this.judged = Math.max(this.judged, s.tick)
       this.offer(s, clock, events)
@@ -308,7 +309,6 @@ export class ReportedCar extends RaceCar {
       }
       this.grace = { state: this.pending, until: clock.tick + TOLERANCE.fixGraceTicks }
       this.pending = null
-      this.clockAnchor = null
     }
 
     let prev = this.state
@@ -329,17 +329,9 @@ export class ReportedCar extends RaceCar {
     }
     if (has(s, CarFlag.Grounded) && !this.nearSolid(s.pos)) broken.set('speed', 'grounded on nothing')
 
-    // 6. Clock: never far ahead of the room, never faster than it over the lap, and not
-    // off the grid before the race's first tick.
-    if (s.tick > s.arrival + TOLERANCE.maxLeadTicks) broken.set('clock', `${s.tick - s.arrival} ticks ahead`)
-    const anchor = this.clockAnchor
-    if (anchor && s.arrival - anchor.server >= TOLERANCE.clockMinWindowTicks) {
-      const client = s.tick - anchor.client
-      const server = s.arrival - anchor.server
-      if (client > server * TOLERANCE.clockRate + TOLERANCE.clockJitterTicks) {
-        broken.set('clock', `${client} ticks in the room's ${server}`)
-      }
-    }
+    // 6. Clock: within a window of the room's tick, now.
+    if (s.tick > clock.tick + TOLERANCE.maxLeadTicks) broken.set('clock', `${s.tick - clock.tick} ticks ahead`)
+    if (s.tick < clock.tick - TOLERANCE.maxLagTicks) broken.set('clock', `${clock.tick - s.tick} ticks behind`)
 
     // 7. The start: on the grid slot until the GO, give or take the tick the client may
     // round its own GO to.
@@ -382,7 +374,6 @@ export class ReportedCar extends RaceCar {
     for (const c of this.credits) carry += c.amount
     this.ledger = Math.min(bound, s.charge + carry)
     this.watch = watch
-    if (!this.clockAnchor) this.clockAnchor = { client: s.tick, server: s.arrival }
     if (this.respawnMs > 0) return
 
     for (const h of seen.happenings) this.award(h, events)
@@ -413,7 +404,6 @@ export class ReportedCar extends RaceCar {
     for (const c of crossed!) {
       this.passCheckpoint(c.next, clientMs(c.tick), events)
       this.lastCpTick = c.tick
-      if (c.next === 0 && this.cpTotal > 0) this.clockAnchor = { client: s.tick, server: s.arrival }
     }
   }
 
@@ -479,10 +469,21 @@ export class ReportedCar extends RaceCar {
   /**
    * Checkpoints the segment from `prev` to `s` passes, in order, each at its interpolated
    * client tick. Null when one comes sooner after the last than the racing line allows.
+   *
+   * The car is taken to cover the segment at the faster of the two speeds, and to do it at
+   * the end of the interval. Between two reports a step apart that is the straight line it
+   * always was; across a skip forward it is what happened, since the client's car stood
+   * still for the ticks it skipped and moved on the last step. Spread over the whole gap,
+   * a stall just before the line would have put the crossing in the middle of it and taken
+   * the stall off the lap.
    */
   private crossings(prev: OwnState, s: OwnState, racing: boolean): { next: number; tick: number }[] | null {
     const out: { next: number; tick: number }[] = []
     if (!racing || this.finished || this.respawnMs > 0) return out
+    const span = s.tick - prev.tick
+    const fastest = Math.max(Math.hypot(prev.vel.x, prev.vel.y, prev.vel.z), Math.hypot(s.vel.x, s.vel.y, s.vel.z))
+    const travel = fastest > 0 ? distance(prev.pos, s.pos) / (fastest * TICK_DT) : span
+    const moving = Math.min(span, Math.max(travel, STEPS_PER_SAMPLE))
     const n = this.checkpoints.length
     let cp = this.cp
     let total = this.cpTotal
@@ -494,7 +495,7 @@ export class ReportedCar extends RaceCar {
       const entry = segmentEntry(a, s.pos, this.checkpoints[next])
       if (entry === null) break
       const t = from + entry * (1 - from)
-      const tick = prev.tick + t * (s.tick - prev.tick)
+      const tick = s.tick - (1 - t) * moving
       if (total >= 0 && tick - last < this.minTicks[cp]) return null
       out.push({ next, tick })
       cp = next

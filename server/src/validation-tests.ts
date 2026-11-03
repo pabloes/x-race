@@ -10,7 +10,8 @@
  * and no envelope fix, and its lap time, interpolated between samples, is within a tick of
  * when the car really crossed the line; every set piece in test:features, reported as
  * samples, breaks no envelope; each cheat in `CHEATS` trips its envelope; three infractions
- * bring the fix and keep the race out of the record book; a checkpoint reached sooner than
+ * bring the fix and keep the race out of the record book; a stall and a skip forward of
+ * five seconds costs exactly those five seconds; a checkpoint reached sooner than
  * the racing line allows does not count; a new room's welcome carries the loop's tick, and
  * no fix is stamped behind the room's clock.
  */
@@ -73,6 +74,11 @@ function race(
     jitter?: number
     maxSeconds?: number
     stopCheatingAfterFix?: boolean
+    /**
+     * Ticks the client stalls for a few metres before the finish line: no steps, no reports,
+     * then a skip forward by as many, as the scene does after a stall.
+     */
+    stall?: number
   } = {}
 ): Race {
   const lag = opts.lag ?? 0
@@ -95,6 +101,8 @@ function race(
   if (!player) throw new Error('no seat')
   const out: Race = { room, client, car: player.car, records, fixes: [], laps: [], finishMs: null, ticks: 0, fixesBehind: 0 }
   let snapshotTick = -Infinity
+  const line = checkpointsOf(trackById(trackId))
+  let stalled = 0
 
   let started = false
   let afterEnd = 0
@@ -141,8 +149,19 @@ function race(
       }
       if (opts.stopCheatingAfterFix && m.t === 'fix' && m.reason === 'envelope') (client as { cheat: Cheat | null }).cheat = null
     }
-    client.step()
-    client.flushInputs()
+    // The stall: the last checkpoint of the lap passed and the line a few metres ahead.
+    const p = client.stats.pos
+    const atLine =
+      opts.stall !== undefined &&
+      stalled < opts.stall &&
+      client.stats.crossings.length === line.length &&
+      Math.hypot(p.x - line[0].pos.x, p.z - line[0].pos.z) < 8
+    if (atLine || (stalled > 0 && stalled < opts.stall!)) {
+      if (++stalled === opts.stall) client.skip(opts.stall)
+    } else {
+      client.step()
+      client.flushInputs()
+    }
     // One lap, started as soon as the car is on the grid.
     if (!started && client.stats.fixes.grid > 0 && client.stats.steps > 30) {
       started = true
@@ -157,6 +176,29 @@ function race(
     out.ticks++
   }
   return out
+}
+
+/**
+ * A stall of five seconds a few metres from the finish line, then a skip forward: no
+ * infraction, and the lap is the honest one plus the stall, the crossing placed after it.
+ */
+function stall(reference: Race): void {
+  console.log('a client that stalls 5 s before the line and skips forward 300 ticks:')
+  const r = race('city', { stall: 300 })
+  const lap = r.laps[0]?.lapMs ?? 0
+  const honestLap = reference.laps[0]?.lapMs ?? 0
+  check('the race finished, every sample accepted', r.finishMs !== null && r.car.totals.rejected === 0, describe(r))
+  check(
+    'the lap is the honest one plus the stall, within two ticks',
+    Math.abs(lap - honestLap - 300 * TICK_MS) <= 2 * TICK_MS,
+    `${lap.toFixed(1)} ms against ${honestLap.toFixed(1)} + 5000`
+  )
+  const timed = lapAgainstCrossing(r)
+  check(
+    'the crossing is placed after the stall, within a tick of the real one',
+    timed !== null && Math.abs(timed.server - timed.real) <= TICK_MS,
+    timed ? `server ${timed.server.toFixed(1)} ms, crossed at ${timed.real.toFixed(1)} ms` : 'no lap'
+  )
 }
 
 function describe(r: Race): string {
@@ -208,7 +250,8 @@ const TRIPS: Record<Cheat, Infraction> = {
   clock: 'clock',
   charge: 'charge',
   cp: 'checkpoint',
-  jumpstart: 'start'
+  jumpstart: 'start',
+  slowmo: 'clock'
 }
 
 function cheating(cheat: Cheat): Race {
@@ -278,7 +321,7 @@ function early(speed: number): { car: ReportedCar; fixes: Fix[] } {
       const vel = { x: (dx / left) * reported, y: 0, z: (dz / left) * reported }
       const wire = encodeOwnState({ tick, pos, rot, vel, steer: 0, spin: 0, susp: [0, 0, 0, 0], flags: 0, charge: CHARGE.initial })
       car.onInputs([[tick, 0]], tick)
-      car.onSamples([wire], tick)
+      car.onSamples([wire])
       car.step(1 / 60, { tick: ++roomTick, nowMs: roomTick * TICK_MS, racing: true })
     }
   }
@@ -337,7 +380,7 @@ function setPieces(trackId: TrackId): void {
         const v = car.vehicle
         const c = car.controller
         const state = { tick: t, pos: v.position(), rot: v.rotation(), vel: v.linvel(), steer: c.steer, spin: c.spin, susp: c.suspension(), flags: c.flags(), charge: c.charge }
-        judge.onSamples([encodeOwnState(state)], t)
+        judge.onSamples([encodeOwnState(state)])
         samples++
       }
       judge.step(TICK_DT, { tick: t, nowMs: t * TICK_MS, racing: false })
@@ -384,7 +427,7 @@ function earlyCheckpoint(): void {
   check('at 40 m/s the same run counts', fair.car.cp === 8 && fair.car.infractionCount === 0, `cp=${fair.car.cp} ${JSON.stringify(fair.car.infractions)}`)
 }
 
-if (!process.env.ONLY) honest('city', 0, 0)
+if (!process.env.ONLY) stall(honest('city', 0, 0))
 if (!process.env.ONLY) honest('skyline', 0, 0)
 honest('city', 6, 3)
 honest('skyline', 12, 4)
