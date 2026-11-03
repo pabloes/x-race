@@ -20,7 +20,7 @@
  *    out of existence; it simply uses whichever snapshot has it.
  */
 
-import { INTERPOLATION_DELAY_MS, MAX_EXTRAPOLATION_MS, SNAPSHOT_BUFFER_MS } from '../../../shared/constants'
+import { INTERPOLATION_DELAY_MS, MAX_EXTRAPOLATION_MS, SNAPSHOT_BUFFER_MS, TICK_MS } from '../../../shared/constants'
 import { quatSlerp, type Quat, type Vec3 } from '../../../shared/math'
 import { decodeCar, type CarState, type RaceState, type WireCar } from '../../../shared/protocol'
 
@@ -28,6 +28,8 @@ export type Snapshot = {
   tick: number
   /** Server clock when this snapshot was produced. */
   serverTime: number
+  /** Wall clock (`Date.now()`) when it arrived here, for `tickFloor`. */
+  arrivedAt: number
   cars: Map<number, CarState>
   race: RaceState
 }
@@ -57,7 +59,7 @@ export class SnapshotBuffer {
     return this.snapshots.length
   }
 
-  push(tick: number, serverTime: number, cars: WireCar[], race: RaceState): void {
+  push(tick: number, serverTime: number, cars: WireCar[], race: RaceState, arrivedAt: number): void {
     const previous = this.snapshots[this.snapshots.length - 1]
     if (previous) {
       // Out-of-order delivery: an older snapshot has nothing to add.
@@ -69,7 +71,7 @@ export class SnapshotBuffer {
       const car = decodeCar(wire)
       map.set(car.id, car)
     }
-    this.snapshots.push({ tick, serverTime, cars: map, race })
+    this.snapshots.push({ tick, serverTime, arrivedAt, cars: map, race })
     const cutoff = serverTime - SNAPSHOT_BUFFER_MS
     while (this.snapshots.length > 2 && this.snapshots[0].serverTime < cutoff) this.snapshots.shift()
   }
@@ -82,6 +84,22 @@ export class SnapshotBuffer {
   latestRace(): RaceState | null {
     const last = this.snapshots[this.snapshots.length - 1]
     return last ? last.race : null
+  }
+
+  /**
+   * A tick the server has certainly reached by `wallNow`: a snapshot's tick plus the time
+   * since it arrived, which falls short of the server by the time it took to get here. The
+   * best of the buffered ones, so the floor is as tight as the quickest delivery allowed.
+   * Unlike the ping clock it cannot run ahead of the server however lopsided the round trip
+   * is; null with no snapshot yet.
+   */
+  tickFloor(wallNow: number): number | null {
+    let floor: number | null = null
+    for (const s of this.snapshots) {
+      const reached = s.tick + (wallNow - s.arrivedAt) / TICK_MS
+      if (floor === null || reached > floor) floor = reached
+    }
+    return floor
   }
 
   /** The newest snapshot as it arrived, for what has to be current rather than smooth. */
