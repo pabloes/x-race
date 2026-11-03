@@ -60,8 +60,13 @@ export const WIRE_OWN_STATE_LENGTH = 19
   reciente más el tiempo transcurrido desde que llegó, y solo si esa cota supera el tick
   local. La estimación de ping se pasa con la máquina cargada, y como no se retrocede
   dejaría al cliente más de 60 ticks por delante en infracción perpetua (visto por S3 con
-  carga 60: miles de infracciones en clientes honestos). Un salto hacia delante no favorece
-  a nadie: la vuelta se mide en ticks del cliente y el salto solo le añade tiempo. (Visto el
+  carga 60: miles de infracciones en clientes honestos). Por la misma razón el +1 % tampoco
+  lleva el tick por encima de esa cota, ni corre antes de la primera instantánea: el cliente
+  queda entre la cota y el servidor, es decir, por detrás del servidor lo que tarda en
+  llegar una instantánea (unos 6 ticks con 200 ms de ida y vuelta, 1 o 2 con 50) y nunca por
+  delante. El coste es salir de parrilla ese tiempo después del GO del servidor. Un salto
+  hacia delante no favorece a nadie: la vuelta se mide en ticks del cliente y el salto solo
+  le añade tiempo. (Visto el
   02/11/2026 con el `dt` del explorador y los pasos descartados en vez de saltados: la
   escena quedó 308 ticks por detrás con la corrección clavada en +1 % y el coche iba a
   cámara lenta.)
