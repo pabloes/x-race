@@ -20,10 +20,17 @@
  * the first pong, and starting on a guess left the clock several ticks behind for most of a
  * lap, so the start waits for the pong and adds the time that has gone by since.
  *
- * After that the tick is never reset by a jump (only a `fix` may move it on, to just past
- * the state it carries): the server times laps in our ticks and holds them to its own clock
- * (no more than 1 % faster, never a second ahead), so drift against the server clock that
- * `Connection` estimates is taken out by stretching or shrinking the step by up to 1 %.
+ * Time is wall-clock time (`FrameClock`), not the explorer's `dt`: after a stall the
+ * explorer hands over a clipped `dt`, and a loop fed on it ran in slow motion, hundreds of
+ * ticks behind the server, with a car that never reached its speed. Small drift against
+ * the server clock that `Connection` estimates is taken out by stretching or shrinking the
+ * step by up to 1 %. Anything bigger is skipped, forward only: the steps a frame owes past
+ * `MAX_STEPS_PER_FRAME` move the tick without being simulated (the car stays where it was,
+ * which is what it did during the stall) and nothing is reported for them; and a tick more
+ * than `MAX_TICKS_BEHIND` behind the server jumps to it the same way. Never back: a car
+ * ahead only slows down by the 1 %. A skip costs the driver lap time, as laps are timed in
+ * our ticks, so it favours nobody; the server accepts samples in a window round its tick.
+ * A `fix` moves the tick on too, to just past the state it carries.
  */
 
 import { CarController } from '../../shared/car-controller'
@@ -60,8 +67,14 @@ export const SHOW_SERVER_GHOST = false
  */
 export const EMULATE_FIX = false
 
-/** Steps a single frame may owe before the rest is dropped, so a stall cannot snowball. */
-export const MAX_STEPS_PER_FRAME = 4
+/**
+ * Steps a single frame simulates at most; whatever it owes beyond is skipped, so a stall
+ * cannot snowball. Six at the 2.4 ms a step measured in the explorer is 15 ms, and covers a
+ * 100 ms hiccup at 30 fps without skipping anything.
+ */
+export const MAX_STEPS_PER_FRAME = 6
+/** How far behind the server the tick may fall before it jumps forward to it. */
+const MAX_TICKS_BEHIND = 30
 /** Largest stretch or squeeze of the step, as a fraction: the server allows 1 % fast. */
 const MAX_DRIFT_CORRECTION = 0.01
 /**
@@ -78,6 +91,7 @@ export type Fix = Extract<ServerMessage, { t: 'fix' }>
 
 /** What the scene tells the car every frame. */
 export type OwnCarFrame = {
+  /** Wall-clock seconds since the last frame, from `FrameClock`. */
   dt: number
   /** Keys read this frame. The explorer reads them once a frame, so every step of it uses them. */
   bits: number
@@ -112,8 +126,8 @@ export type OwnPose = {
 export type OwnCarStats = {
   msPerStep: number
   worstMs: number
-  /** Steps thrown away by `MAX_STEPS_PER_FRAME`, since the welcome. */
-  dropped: number
+  /** Ticks skipped since the welcome: past `MAX_STEPS_PER_FRAME`, or jumping to the server. */
+  skipped: number
   /** Step rate correction being applied, as a fraction (+0.01 is 1 % fast). */
   drift: number
   /** Server tick estimate minus our own, in ticks. */
@@ -171,7 +185,7 @@ export class OwnCar {
   private stepMs = 0
   private steps = 0
   private worstMs = 0
-  private dropped = 0
+  private skipped = 0
   private drift = 0
   private tickError = 0
   private fixes: Record<FixReason, number> = { grid: 0, respawn: 0, envelope: 0 }
@@ -191,7 +205,7 @@ export class OwnCar {
     this.goTick = null
     this.previous = null
     this.current = null
-    this.dropped = 0
+    this.skipped = 0
     this.fixes = { grid: 0, respawn: 0, envelope: 0 }
     this.dropUnsent()
   }
@@ -216,9 +230,13 @@ export class OwnCar {
     if (!this.clockStarted) {
       this.sinceWelcomeMs += frame.dt * 1000
       if (frame.rttMs === null) return
-      this.tick = this.welcomeTick + Math.ceil((frame.rttMs / 2 + this.sinceWelcomeMs) / TICK_MS)
+      // The server had run `welcomeTick` when it sent the welcome, and this much time has
+      // gone by since: the next tick to run is one past what it has run by now, and the
+      // part of a tick already gone by is owed.
+      const since = (frame.rttMs / 2 + this.sinceWelcomeMs) / TICK_MS
+      this.tick = this.welcomeTick + 1 + Math.floor(since)
+      this.owed = since - Math.floor(since)
       this.clockStarted = true
-      // The frame that started the clock owes nothing yet: the tick already counts it.
       return
     }
     // Coming back onto the grid, from the stands or the editor: wait for the server to say
@@ -229,31 +247,51 @@ export class OwnCar {
     if (frame.phase === 'countdown' && frame.goTick !== null) this.goTick = frame.goTick
     else if (frame.phase === 'lobby') this.goTick = null
 
-    this.owed += (frame.dt / TICK_DT) * this.clockRate(frame.serverTick)
-    let steps = Math.floor(this.owed)
-    if (steps > MAX_STEPS_PER_FRAME) {
-      // Dropped, not owed: the tick only moves with a step, so the clock falls behind and
-      // the drift correction brings it back, which is what the server allows for.
-      this.dropped += steps - MAX_STEPS_PER_FRAME
-      this.owed -= steps - MAX_STEPS_PER_FRAME
-      steps = MAX_STEPS_PER_FRAME
+    const due = frame.dt / TICK_DT
+    this.owed += due * this.clockRate(frame.serverTick, due)
+    if (Math.floor(this.owed) > MAX_STEPS_PER_FRAME) {
+      // The oldest of what is owed is skipped and the newest simulated, so the car comes out
+      // of a stall where it went in and drives on from the present tick.
+      const excess = Math.floor(this.owed) - MAX_STEPS_PER_FRAME
+      this.skip(excess)
+      this.owed -= excess
     }
+    // Still far behind the server once this frame's time is counted (a clock estimate that
+    // moved, time the explorer never reported): catch up at once rather than over minutes.
+    // Measured where the frame will leave the render, which `tick - 1 + owed` already is.
+    if (frame.serverTick !== null) {
+      const behind = frame.serverTick - (this.tick - 1 + this.owed)
+      if (behind > MAX_TICKS_BEHIND) this.skip(Math.floor(behind))
+    }
+    const steps = Math.floor(this.owed)
     this.owed -= steps
     for (let i = 0; i < steps; i++) this.step(frame)
     this.flushInputs(frame.dt)
   }
 
   /**
-   * The step rate, from how far our tick is from the server's. The error is measured from
-   * where the render is, `tick - 1 + owed`: the last step run is `tick - 1`, and `owed` is
-   * how far time has moved on from it.
+   * Moves the tick on `ticks` without simulating them. What was not sent belongs to ticks
+   * before the gap; the next sample carries the new tick and the car where it was.
    */
-  private clockRate(serverTick: number | null): number {
+  private skip(ticks: number): void {
+    this.tick += ticks
+    this.skipped += ticks
+    this.dropUnsent()
+  }
+
+  /**
+   * The step rate, from how far our tick is from the server's. The error is measured from
+   * where this frame leaves the render, `tick - 1 + owed` plus the `due` ticks it brings:
+   * the last step run is `tick - 1`, `owed` is how far time had moved on from it, and the
+   * server estimate already counts this frame's time. Leaving `due` out made every frame
+   * look a frame behind, and the clock ran a steady 0.7 % fast chasing it.
+   */
+  private clockRate(serverTick: number | null, due: number): number {
     if (serverTick === null) {
       this.drift = 0
       return 1
     }
-    const error = serverTick - (this.tick - 1 + this.owed)
+    const error = serverTick - (this.tick - 1 + this.owed + due)
     const beyond = Math.sign(error) * Math.max(0, Math.abs(error) - DRIFT_DEADBAND_TICKS)
     this.tickError = error
     this.drift = clamp(beyond * DRIFT_GAIN, -MAX_DRIFT_CORRECTION, MAX_DRIFT_CORRECTION)
@@ -443,7 +481,7 @@ export class OwnCar {
     const stats: OwnCarStats = {
       msPerStep: this.stepMs / Math.max(this.steps, 1),
       worstMs: this.worstMs,
-      dropped: this.dropped,
+      skipped: this.skipped,
       drift: this.drift,
       tickError: this.tickError,
       fixes: { ...this.fixes }
@@ -497,5 +535,38 @@ export class FixEmulator {
       reason = 'grid'
     if (reason === null) return null
     return { t: 'fix', tick: snapshotTick, pos: own.pos, rot: own.rot, vel: own.vel, charge: own.charge, reason }
+  }
+}
+
+/**
+ * Frame time from the wall clock. The explorer's `dt` is clipped after a stall (and maybe
+ * per frame), so time measured by summing it falls behind real time, and with it our car's
+ * tick clock, the ping clock and the render instant of every other car. The explorer's own
+ * `dt` is still summed alongside, for the diagnostic ratio that shows whether it clips.
+ */
+export class FrameClock {
+  private last: number | null = null
+  private wallSum = 0
+  private engineSum = 0
+
+  constructor(private readonly now: () => number = () => Date.now()) {}
+
+  /** Seconds since the last frame by the wall clock, given the explorer's `dt` for it. */
+  frame(engineDt: number): number {
+    const now = this.now()
+    // The first frame has nothing to measure against, and a clock set backwards is not time.
+    const dt = this.last === null || now < this.last ? engineDt : (now - this.last) / 1000
+    this.last = now
+    this.wallSum += dt
+    this.engineSum += engineDt
+    return dt
+  }
+
+  /** Wall-clock time over the explorer's `dt` since the last call: 1 when it does not clip. */
+  takeRatio(): number {
+    const ratio = this.engineSum > 0 ? this.wallSum / this.engineSum : 1
+    this.wallSum = 0
+    this.engineSum = 0
+    return ratio
   }
 }

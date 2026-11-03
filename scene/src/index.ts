@@ -30,7 +30,7 @@ import { playerIdentity, serverUrl } from './config'
 import { dropBoost, readInputBits, respawnPressed } from './input'
 import { Connection } from './net/connection'
 import type { SampledCar } from './net/snapshot-buffer'
-import { EMULATE_FIX, FixEmulator, OwnCar, SHOW_SERVER_GHOST } from './own-car'
+import { EMULATE_FIX, FixEmulator, FrameClock, OwnCar, SHOW_SERVER_GHOST } from './own-car'
 import { detectPlatform } from './platform'
 import { setDecorFocus } from './decor'
 import { buildTrack, clearTrack } from './track-render'
@@ -47,8 +47,12 @@ import { clearEditorWorld, drawEditorWorld, editor } from './editor/world'
  */
 const SPEEDO_EXAGGERATION = 1.5
 
-/** Monotonic scene clock in ms, accumulated from frame deltas. */
+/**
+ * Monotonic scene clock in ms, accumulated from wall-clock frame times: the ping clock,
+ * our car's ticks and the render instant of every other car all hang off it.
+ */
 let localNow = 0
+const frameClock = new FrameClock()
 let players: PlayerInfo[] = []
 /** This frame's own input bits, kept for the sounds that have no flag on the wire. */
 let inputBits = 0
@@ -142,7 +146,10 @@ function podiumText(standings: Standing[]): string {
   return winner ? `WINNER: ${winner.name}` : 'RACE OVER'
 }
 
-function netSystem(dt: number): void {
+function netSystem(engineDt: number): void {
+  // Wall-clock time from here on: the explorer clips its `dt` after a stall, and summing
+  // that put the whole client behind real time (see `FrameClock`).
+  const dt = frameClock.frame(engineDt)
   localNow += dt * 1000
   connection.update(dt, localNow)
   inputBits = editor.open ? 0 : readInputBits(dt)
@@ -282,7 +289,8 @@ function hudSystem(dt: number): void {
     const s = ownCar.takeStats()
     const sign = (v: number) => (v >= 0 ? '+' : '')
     hud.simDiag =
-      `own sim ${s.msPerStep.toFixed(2)} ms/step (worst ${s.worstMs}) · dropped ${s.dropped} · ` +
+      `own sim ${s.msPerStep.toFixed(2)} ms/step (worst ${s.worstMs}) · skipped ${s.skipped} · ` +
+      `wall/dt ${frameClock.takeRatio().toFixed(2)} · ` +
       `drift ${sign(s.drift)}${(s.drift * 100).toFixed(2)}% (${sign(s.tickError)}${s.tickError.toFixed(1)} ticks) · ` +
       `fix grid ${s.fixes.grid} respawn ${s.fixes.respawn} envelope ${s.fixes.envelope}`
   }
