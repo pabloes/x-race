@@ -300,12 +300,24 @@ export type GameEvent =
 /** What the lobby menu can ask the server to do. */
 export type RaceMode = 'solo' | 'multiplayer'
 
+/**
+ * What the player is playing on, for the stats page (v4.1). `platform` is what the
+ * explorer answers to `getExplorerInformation` ("desktop", "web", "mobile", "vr"); `os` is
+ * read off its agent string. Informational only: a join without it is as good as any.
+ */
+export type ClientInfo = {
+  platform: 'desktop' | 'web' | 'mobile' | 'vr' | 'unknown'
+  os?: 'ios' | 'android' | 'windows' | 'mac' | 'linux' | 'unknown'
+  /** The explorer's agent string, cut to 120 characters by the sender. */
+  agent?: string
+}
+
 export type ClientMessage =
   /**
    * `address` is the signed-in wallet when there is one. Guests have none, and the
    * server treats them as such rather than inventing an identity for them.
    */
-  | { t: 'join'; v: number; name: string; address?: string }
+  | { t: 'join'; v: number; name: string; address?: string; client?: ClientInfo }
   | { t: 'in'; i: WireInput[] }
   /**
    * The client's own car as it simulated it (v4): the latest sample and the one before,

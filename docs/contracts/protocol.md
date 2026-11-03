@@ -273,3 +273,35 @@ sorteo"). El sorteo usa `Math.random` **solo en el servidor** (`room.ts`), nunca
 4. Si el ganador es distinto del actual, la sala reconstruye su mundo físico y recoloca a
    todos los corredores en la parrilla nueva antes de entrar en `countdown`.
 5. Al volver a `lobby` los votos se vacían.
+
+## Revisión v4.1 (03/11/2026): plataforma del visitante y gráfico en `/stats`
+
+> Contrato del coordinador para la sesión de stats. Solo informativo: no cambia la carrera
+> ni la versión de protocolo; un `join` sin `client` sigue valiendo.
+
+```ts
+export type ClientInfo = {
+  platform: 'desktop' | 'web' | 'mobile' | 'vr' | 'unknown'
+  os?: 'ios' | 'android' | 'windows' | 'mac' | 'linux' | 'unknown'
+  agent?: string   // la cadena de agente del explorador, recortada a 120 caracteres
+}
+| { t: 'join'; v: number; name: string; address?: string; client?: ClientInfo }
+```
+
+- La escena rellena `platform` con lo que contesta `getExplorerInformation` (y con
+  `getPlatform` como hoy en `scene/src/platform.ts` si el explorador no la tiene), y `os`
+  leyendo la cadena de agente (iPhone/iPad → `ios`, Android → `android`, Windows, Mac,
+  Linux); lo que no reconoce es `unknown`. Lo manda en cada `join` (también al cambiar de
+  sala).
+- El servidor valida la forma (cadenas, valores de la lista, `agent` recortado) y la guarda
+  en el libro de visitantes: la última plataforma y sistema de cada visitante y un recuento
+  de entradas por plataforma. Los invitados sin wallet, que cuentan como un solo visitante,
+  llevan el recuento mezclado.
+- El libro añade un **rollo por día** (fecha UTC): visitantes únicos (wallets distintas, los
+  invitados como una), entradas y carreras completadas, persistido con lo demás, para que
+  el gráfico no dependa de las 300 carreras que se guardan.
+- La página `/stats` muestra la plataforma por visitante ("Desktop", "Web", "Mobile ·
+  iPhone", "Mobile · Android", "VR"), tarjetas con el recuento de visitantes por plataforma,
+  y un gráfico de visitantes únicos y carreras completadas por día (SVG en línea, sin
+  librerías externas; por día en hoy/semana/mes, por mes en año/todo, siguiendo los enlaces
+  de rango que ya existen). Los records no cambian.
