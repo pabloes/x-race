@@ -175,6 +175,7 @@ function netSystem(engineDt: number): void {
     goTick: snapshot && race?.phase === 'countdown' ? snapshot.tick + Math.ceil(race.phaseMs / TICK_MS) : null,
     track: race && isTrackId(race.track) ? trackById(race.track) : activeTrack(),
     serverTick: connection.clockSynced ? connection.serverNow(localNow) / TICK_MS : null,
+    tickFloor: connection.buffer.tickFloor(Date.now()),
     rttMs: connection.clockSynced ? connection.roundTripMs : null,
     serverFlags: own?.flags ?? 0
   })

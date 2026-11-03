@@ -26,10 +26,14 @@
  * the server clock that `Connection` estimates is taken out by stretching or shrinking the
  * step by up to 1 %. Anything bigger is skipped, forward only: the steps a frame owes past
  * `MAX_STEPS_PER_FRAME` move the tick without being simulated (the car stays where it was,
- * which is what it did during the stall) and nothing is reported for them; and a tick more
- * than `MAX_TICKS_BEHIND` behind the server jumps to it the same way. Never back: a car
- * ahead only slows down by the 1 %. A skip costs the driver lap time, as laps are timed in
- * our ticks, so it favours nobody; the server accepts samples in a window round its tick.
+ * which is what it did during the stall) and nothing is reported for them; and a tick the
+ * ping clock shows more than `MAX_TICKS_BEHIND` behind jumps the same way. Never back: a
+ * car ahead only slows down by the 1 %. The ping clock only says when: under load the round
+ * trip is lopsided, half of it overshoots the server, and a client that never steps back
+ * stayed ahead for good. So a jump lands on the snapshots' floor (`tickFloor`), which is
+ * always behind the server, and the 1 % never speeds the tick past that floor either. A
+ * skip costs the driver lap time, as laps are timed in our ticks, so it favours nobody; the
+ * server accepts samples in a window round its tick.
  * A `fix` moves the tick on too, to just past the state it carries.
  */
 
@@ -104,6 +108,11 @@ export type OwnCarFrame = {
   track: Track
   /** The server's tick right now, as the ping clock estimates it; null until it has a pong. */
   serverTick: number | null
+  /**
+   * A tick the server has certainly reached, from the snapshots (`SnapshotBuffer.tickFloor`);
+   * null before the first. Below the server by a snapshot's delivery time.
+   */
+  tickFloor: number | null
   /** The measured round trip in ms; null until the first pong. */
   rttMs: number | null
   /** The race flags of our entry in the newest snapshot: `Respawning`, `Finished`. */
@@ -248,7 +257,7 @@ export class OwnCar {
     else if (frame.phase === 'lobby') this.goTick = null
 
     const due = frame.dt / TICK_DT
-    this.owed += due * this.clockRate(frame.serverTick, due)
+    this.owed += due * this.clockRate(frame.serverTick, frame.tickFloor, due)
     if (Math.floor(this.owed) > MAX_STEPS_PER_FRAME) {
       // The oldest of what is owed is skipped and the newest simulated, so the car comes out
       // of a stall where it went in and drives on from the present tick.
@@ -259,9 +268,12 @@ export class OwnCar {
     // Still far behind the server once this frame's time is counted (a clock estimate that
     // moved, time the explorer never reported): catch up at once rather than over minutes.
     // Measured where the frame will leave the render, which `tick - 1 + owed` already is.
-    if (frame.serverTick !== null) {
-      const behind = frame.serverTick - (this.tick - 1 + this.owed)
-      if (behind > MAX_TICKS_BEHIND) this.skip(Math.floor(behind))
+    // The ping clock says when; the snapshots say how far, as it may run ahead of the server.
+    if (frame.serverTick !== null && frame.tickFloor !== null) {
+      const at = this.tick - 1 + this.owed
+      if (frame.serverTick - at > MAX_TICKS_BEHIND && frame.tickFloor > at) {
+        this.skip(Math.floor(frame.tickFloor - at))
+      }
     }
     const steps = Math.floor(this.owed)
     this.owed -= steps
@@ -286,15 +298,19 @@ export class OwnCar {
    * server estimate already counts this frame's time. Leaving `due` out made every frame
    * look a frame behind, and the clock ran a steady 0.7 % fast chasing it.
    */
-  private clockRate(serverTick: number | null, due: number): number {
+  private clockRate(serverTick: number | null, tickFloor: number | null, due: number): number {
     if (serverTick === null) {
       this.drift = 0
       return 1
     }
-    const error = serverTick - (this.tick - 1 + this.owed + due)
+    const at = this.tick - 1 + this.owed + due
+    const error = serverTick - at
     const beyond = Math.sign(error) * Math.max(0, Math.abs(error) - DRIFT_DEADBAND_TICKS)
     this.tickError = error
-    this.drift = clamp(beyond * DRIFT_GAIN, -MAX_DRIFT_CORRECTION, MAX_DRIFT_CORRECTION)
+    // Faster only while below the snapshots' floor: a ping clock that overshoots the server
+    // would otherwise pull the tick past it, 1 % at a time. No snapshot yet, no floor, no hurry.
+    const ceiling = tickFloor !== null && at < tickFloor ? MAX_DRIFT_CORRECTION : 0
+    this.drift = clamp(beyond * DRIFT_GAIN, -MAX_DRIFT_CORRECTION, ceiling)
     return 1 + this.drift
   }
 

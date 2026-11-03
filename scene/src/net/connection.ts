@@ -232,7 +232,7 @@ export class Connection {
         this.handlers.onFix(message)
         break
       case 's':
-        this.buffer.push(message.tick, message.now, message.cars, message.race)
+        this.buffer.push(message.tick, message.now, message.cars, message.race, Date.now())
         break
       case 'pong': {
         const sentAt = this.pendingPings.get(message.id)
