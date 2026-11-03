@@ -55,8 +55,13 @@ export const WIRE_OWN_STATE_LENGTH = 19
   del tope por frame se saltan sin simularlos (el tick avanza, el coche se queda donde
   estaba, que es lo que pasó durante el parón, y de esos ticks no se informa nada), y si el
   reloj de ping muestra el tick local más de 30 ticks por detrás del servidor, el tick salta
-  al del servidor del mismo modo. Nunca hacia atrás. Un salto hacia delante no favorece a
-  nadie: la vuelta se mide en ticks del cliente y el salto solo le añade tiempo. (Visto el
+  del mismo modo. Nunca hacia atrás. El destino del salto es una **cota inferior** del tick
+  del servidor, nunca la estimación del reloj de ping: el tick de la instantánea más
+  reciente más el tiempo transcurrido desde que llegó, y solo si esa cota supera el tick
+  local. La estimación de ping se pasa con la máquina cargada, y como no se retrocede
+  dejaría al cliente más de 60 ticks por delante en infracción perpetua (visto por S3 con
+  carga 60: miles de infracciones en clientes honestos). Un salto hacia delante no favorece
+  a nadie: la vuelta se mide en ticks del cliente y el salto solo le añade tiempo. (Visto el
   02/11/2026 con el `dt` del explorador y los pasos descartados en vez de saltados: la
   escena quedó 308 ticks por detrás con la corrección clavada en +1 % y el coche iba a
   cámara lenta.)
@@ -122,8 +127,10 @@ una sola infracción aunque rompa varias envolventes. Tres infracciones en 5 s p
 `fix` de tipo `envelope` al último estado aceptado. Una sola infracción ya marca la carrera
 del jugador como **no válida para records** (sí cuenta para la clasificación de la sala): el
 libro solo admite carreras en las que el servidor aceptó todas las muestras. Como las
-muestras llegan antes que sus teclas, el servidor espera hasta 6 ticks al `in` del tick de
-una muestra antes de juzgarla. El orden de llegada a meta se decide por el tiempo de carrera
+muestras llegan antes que sus teclas, el servidor espera hasta 100 ms de reloj de sala al
+`in` del tick de una muestra antes de juzgarla (tiempo, no ticks: al recuperar ticks tras
+un parón el servidor corre varios seguidos y una espera en ticks caducaba con el `in` ya en
+cola, dando falsos "boosting without the key"). El orden de llegada a meta se decide por el tiempo de carrera
 de cada coche en sus propios ticks, no por cuándo llega el informe al servidor.
 
 1. **Velocidad**: módulo de `vel` menor o igual que el tope del turbo en el aire
@@ -164,6 +171,9 @@ de cada coche en sus propios ticks, no por cuándo llega el informe al servidor.
    hacia delante cada 2 s como mucho, y cada salto devuelve a la vuelta el tiempo que la
    cámara lenta le ahorró. Fuera de la ventana, infracción, y el `fix` de envolvente que
    sigue (último estado aceptado sellado con el tick actual) resitúa el reloj del cliente.
+   Un control cruzado dentro de un hueco de ticks (un salto) se coloca al final del hueco:
+   se supone que el coche recorrió el tramo entonces, a la mayor de las dos velocidades. Con
+   la interpolación lineal, un parón justo antes de la meta recortaba la vuelta.
 7. **Salida**: desde el `fix` de parrilla hasta el tick de GO del servidor, cada muestra
    queda a 0,2 m o menos en horizontal de la posición de ese `fix` (el coche se asienta en
    la suspensión, por eso no es cero). Las muestras con tick mayor o igual que el GO del
