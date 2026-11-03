@@ -14,7 +14,7 @@ import { parseClientMessage, type ServerMessage } from '../../shared/protocol'
 import { engineName } from '../../shared/physics'
 import type { Connection } from './room'
 import { Rooms } from './rooms'
-import { Stats } from './stats'
+import { clientInfoOf, Stats } from './stats'
 import { statsPage } from './stats-page'
 
 const PORT = Number(process.env.PORT ?? NET.defaultPort)
@@ -131,7 +131,9 @@ async function main(): Promise<void> {
           return
         }
         playerId = seat.playerId
-        stats.sawVisitor(name, address)
+        // What the client says it runs on, kept only in the shapes the contract lists: it
+        // ends up in the stats page, so a stray value must not get as far as the book.
+        stats.sawVisitor(name, address, clientInfoOf(message.client))
         console.log(`[server] ${name} joined as #${seat.playerId} (${rooms.playerCount} across ${rooms.roomCount} room(s))`)
         return
       }

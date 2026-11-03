@@ -21,6 +21,7 @@ import {
   type Standing
 } from '../../../shared/protocol'
 import { isTrackId, trackById, trackFingerprint, type TrackId } from '../../../shared/tracks'
+import { clientInfo } from '../platform'
 import { SnapshotBuffer } from './snapshot-buffer'
 
 export type ConnectionStatus = 'connecting' | 'connected' | 'offline'
@@ -81,7 +82,9 @@ export class Connection {
         this.status = 'connected'
         this.attempts = 0
         this.lastError = ''
-        this.send({ t: 'join', v: NET.protocolVersion, ...this.identity })
+        // Read at send time, not at construction: the explorer answers what it is a moment
+        // after startup, and a re-join after a drop should carry the real answer.
+        this.send({ t: 'join', v: NET.protocolVersion, ...this.identity, client: clientInfo() })
         // Ping on the next update, which is the first moment a real timestamp exists.
         // Pinging from here used to pass 0 as the send time, so the first round-trip
         // sample came out as the entire scene uptime; that poisoned the clock offset,
