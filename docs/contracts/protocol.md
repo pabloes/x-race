@@ -169,8 +169,13 @@ de cada coche en sus propios ticks, no por cuándo llega el informe al servidor.
    20 ticks (con 0,5 m de margen en la placa), porque el servidor ve la placa un poco antes
    que el coche. Debilidad conocida: quien no gasta puede inflar la carga hasta el ritmo de
    regeneración del derrape (0,25 por segundo), porque el libro regenera siempre al máximo.
-6. **Reloj**: al juzgarse, el tick de la muestra queda entre el tick actual del servidor
-   menos 120 y el tick actual del servidor más 60. No hay límite de ritmo: un salto hacia
+6. **Reloj**: al juzgarse, el tick de la muestra queda entre el tick del servidor menos 120
+   y el tick del servidor más 60. "El tick del servidor" es el del bucle por reloj de pared
+   (`floor(now / TICK_MS)`), no el contador de la sala, que tras un parón del proceso va
+   hasta 8 ticks por detrás mientras recupera. Si la sala estuvo parada, el límite inferior
+   se amplía en lo que duró el parón para las muestras que llegan justo después: lo que el
+   cliente mandó durante el parón llega todo junto y no es culpa suya (visto el 03/11/2026
+   con la máquina cargada: 46 `fix` de reloj a un bot honesto). No hay límite de ritmo: un salto hacia
    delante tras un parón es legítimo (arriba) y solo añade tiempo a la vuelta. El límite
    inferior es el que impide conducir a cámara lenta: quien simule despacio tiene que saltar
    hacia delante cada 2 s como mucho, y cada salto devuelve a la vuelta el tiempo que la
