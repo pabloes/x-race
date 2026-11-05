@@ -345,7 +345,9 @@ rechazada con su motivo y sus cifras, y `LOG_INPUT=1` lo aceptado y lo rechazado
 ## Panel de administración
 
 `GET /stats` en el servidor devuelve una página con los visitantes únicos y el registro de
-carreras con sus participantes y sus direcciones. Es HTML servido desde el propio servidor,
+carreras con sus participantes. La página es pública y nunca escribe una dirección de wallet
+completa, en ningún sitio del HTML: siempre `0x1234...abcd` (el libro guarda la completa).
+Lo mismo con un nombre de piloto que sea una dirección. Es HTML servido desde el propio servidor,
 sin framework y sin JavaScript más allá de un `meta refresh` de 30 s: es una página que se
 lee, no una que se usa.
 
@@ -381,6 +383,24 @@ vuelta y mejor carrera por número de vueltas, top 10, un piloto por línea, sin
 del registro de 300 carreras sino de un libro aparte en el mismo `STATS_FILE`: los diez mejores
 de cada día UTC durante un año y los diez mejores de siempre, así que cualquier intervalo se
 calcula exacto al servir la página. `npm run test:stats` lo comprueba con carreras sintéticas.
+El circuito se elige con un desplegable (funciona sin JavaScript) que se rellena del propio
+libro: solo circuitos con marcas en el intervalo, ordenados por carreras completadas, con su
+id tal cual si el código no lo conoce. La página pinta solo los tableros del elegido, porque
+habrá cientos de circuitos (con 300 sintéticos pesa 102 KB).
+
+**Explorador y actividad.** Desde el protocolo v4.1 cada `join` lleva, a título informativo,
+qué explorador usa el cliente (`platform`: desktop, web, mobile, vr) y en qué sistema corre
+(`os`, leído de la cadena de agente). El servidor lo valida contra la lista del contrato y el
+libro guarda, por wallet, el último explorador y un recuento de entradas por plataforma; los
+invitados, que cuentan como un solo visitante, llevan el recuento mezclado. La página lo
+muestra en la columna "Explorer" de la tabla de visitantes ("Desktop", "Web", "Mobile ·
+iPhone", "Mobile · Android", "VR" o "Unknown") y en tarjetas con las wallets que han entrado
+desde cada plataforma. Encima de los records, un gráfico de barras (SVG en línea, sin
+librerías) muestra visitantes únicos y carreras completadas: por día en `today`, `week` y
+`month`, por mes en `year` y `all`. No sale del registro de 300 carreras sino de un rollo por
+día UTC guardado en el mismo `STATS_FILE`, así que "all time" es de verdad todo el tiempo. Un
+`STATS_FILE` anterior se carga tal cual: los visitantes antiguos salen como "Unknown" hasta que
+vuelven a entrar.
 
 ## Panel de administracion
 
