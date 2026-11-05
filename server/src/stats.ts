@@ -21,6 +21,10 @@
  * record book keeps, per circuit and metric (best lap, best race over 1, 3, 5... laps), the
  * ten best drivers of every UTC day for a year, plus the ten best of all time. Any range of
  * days is then answered exactly: whoever is in a range's top ten was in their own day's.
+ * A circuit is whatever id its races carry: the ones built in the editor are ids this build
+ * has never heard of, there will be hundreds, and the book keeps them as they come. Beside
+ * the times it counts the races finished on each circuit, per day for the same year and for
+ * all time, which is what orders the page's circuit list.
  *
  * **The day roll** is the same idea for the activity chart: one line per UTC day with how
  * many distinct visitors came, how many times anyone joined and how many races finished.
@@ -30,7 +34,6 @@
 
 import { readFileSync, writeFileSync } from 'node:fs'
 import type { ClientInfo } from '../../shared/protocol'
-import { isTrackId, type TrackId } from '../../shared/tracks'
 
 type Platform = ClientInfo['platform']
 type System = NonNullable<ClientInfo['os']>
@@ -81,8 +84,11 @@ export type RaceRecord = {
   startedAt: number
   endedAt: number
   mode: string
-  /** Missing in races logged before there was more than one circuit: those were CITY. */
-  track?: TrackId
+  /**
+   * The circuit's id: one of the built-in ones or an editor circuit's, which this build may
+   * not know. Missing in races logged before there was more than one circuit: those were CITY.
+   */
+  track?: string
   laps: number
   participants: Participant[]
 }
@@ -92,7 +98,7 @@ export type Metric = string
 
 /** One time in the record book: who, how fast, when and in which kind of room. */
 export type Mark = {
-  track: TrackId
+  track: string
   metric: Metric
   ms: number
   name: string
@@ -116,6 +122,7 @@ const dayOf = (ms: number): number => Math.floor(ms / DAY_MS)
 const dateOf = (ms: number): string => new Date(ms).toISOString().slice(0, 10)
 /** Guests have no wallet, so a guest is their name; the two can never collide. */
 const driverOf = (m: Mark): string => (m.address ? m.address.toLowerCase() : `guest:${m.name}`)
+const trackOf = (record: RaceRecord): string => record.track || 'city'
 
 /**
  * `list` with `mark` in it, if it earns a place: each driver once, at their best, fastest
@@ -175,6 +182,12 @@ export class Stats {
   /** Record book, keyed `track|metric|day` (day lists) and `track|metric` (all time). */
   private readonly daily = new Map<string, Mark[]>()
   private readonly allTime = new Map<string, Mark[]>()
+  /**
+   * Races finished per circuit: by UTC day for as long as the day lists are kept, and for
+   * all time. Maps and not objects, because the keys are ids that come from outside.
+   */
+  private readonly raced = new Map<number, Map<string, number>>()
+  private readonly racedEver = new Map<string, number>()
   private guestVisits = 0
   /** Guest joins by platform: guests are one visitor, so their count is one, mixed. */
   private guestPlatforms: Record<string, number> = {}
@@ -239,6 +252,7 @@ export class Stats {
     this.races.push(record)
     while (this.races.length > MAX_RACES) this.races.shift()
     this.enterRecords(record)
+    this.countRace(record)
     this.purgeDays(record.endedAt)
     this.dayOn(dateOf(record.endedAt)).races++
     for (const p of record.participants) {
@@ -349,7 +363,7 @@ export class Stats {
    * The top ten of a circuit and metric over a range of UTC days ending today (`now`), or of
    * all time: one line per driver, fastest first.
    */
-  records(track: TrackId, metric: Metric, range: Range, now = Date.now()): Mark[] {
+  records(track: string, metric: Metric, range: Range, now = Date.now()): Mark[] {
     if (range === 'all') return [...(this.allTime.get(`${track}|${metric}`) ?? [])]
     const today = dayOf(now)
     const out: Mark[] = []
@@ -359,14 +373,60 @@ export class Stats {
     return out
   }
 
-  /** Every race metric with a time on this circuit, by laps: `race-1`, `race-3`, ... */
-  raceMetrics(track: TrackId): Metric[] {
+  /**
+   * Every race metric with a time on this circuit, by laps: `race-1`, `race-3`, ... The keys
+   * are read from the right, where the metric is: a circuit's id may hold anything, a `|` too.
+   */
+  raceMetrics(track: string): Metric[] {
     const laps = new Set<number>()
     for (const key of this.allTime.keys()) {
-      const [t, metric] = key.split('|')
-      if (t === track && metric.startsWith('race-')) laps.add(Number(metric.slice(5)))
+      const cut = key.lastIndexOf('|')
+      const metric = key.slice(cut + 1)
+      if (key.slice(0, cut) === track && metric.startsWith('race-')) laps.add(Number(metric.slice(5)))
     }
     return [...laps].sort((a, b) => a - b).map((n) => `race-${n}`)
+  }
+
+  /** Races finished on a circuit over a range of UTC days ending today (`now`), or ever. */
+  raceCount(track: string, range: Range, now = Date.now()): number {
+    if (range === 'all') return this.racedEver.get(track) ?? 0
+    const today = dayOf(now)
+    let count = 0
+    for (let day = today - RANGE_DAYS[range] + 1; day <= today; day++) count += this.raced.get(day)?.get(track) ?? 0
+    return count
+  }
+
+  /**
+   * The circuits with a time in the range, most raced first (and by id among equals, so the
+   * order does not shuffle between two reads): what the page offers to pick from. They come
+   * from the book and not from the code's list, which knows nothing of the editor's circuits.
+   */
+  circuits(range: Range, now = Date.now()): { track: string; races: number }[] {
+    const tracks = new Set<string>()
+    if (range === 'all') {
+      for (const key of this.allTime.keys()) tracks.add(key.slice(0, key.lastIndexOf('|')))
+    } else {
+      const today = dayOf(now)
+      const first = today - RANGE_DAYS[range] + 1
+      for (const key of this.daily.keys()) {
+        const cut = key.lastIndexOf('|')
+        const day = Number(key.slice(cut + 1))
+        if (day >= first && day <= today) tracks.add(key.slice(0, key.lastIndexOf('|', cut - 1)))
+      }
+    }
+    return [...tracks]
+      .map((track) => ({ track, races: this.raceCount(track, range, now) }))
+      .sort((a, b) => b.races - a.races || (a.track < b.track ? -1 : 1))
+  }
+
+  /** One more race finished on its circuit, on the day it ended. */
+  private countRace(record: RaceRecord): void {
+    const track = trackOf(record)
+    const day = dayOf(record.endedAt)
+    const on = this.raced.get(day) ?? new Map<string, number>()
+    on.set(track, (on.get(track) ?? 0) + 1)
+    this.raced.set(day, on)
+    this.racedEver.set(track, (this.racedEver.get(track) ?? 0) + 1)
   }
 
   /**
@@ -374,7 +434,7 @@ export class Stats {
    * server's envelopes is not trusted with a time, and unfinished races have no total.
    */
   private enterRecords(record: RaceRecord): boolean {
-    const track: TrackId = record.track && isTrackId(record.track) ? record.track : 'city'
+    const track = trackOf(record)
     let changed = false
     for (const p of record.participants) {
       if (p.bot || (p.infractions ?? 0) > 0) continue
@@ -399,11 +459,14 @@ export class Stats {
     return changed || everChanged
   }
 
-  /** Day lists older than a year are no use to any range and go; all-time ones stay. */
+  /** Day lists and day counts older than a year are no use to any range and go; all-time ones stay. */
   private purgeDays(now: number): void {
     const oldest = dayOf(now) - KEEP_DAYS
     for (const key of this.daily.keys()) {
       if (Number(key.slice(key.lastIndexOf('|') + 1)) < oldest) this.daily.delete(key)
+    }
+    for (const day of this.raced.keys()) {
+      if (day < oldest) this.raced.delete(day)
     }
   }
 
@@ -416,6 +479,7 @@ export class Stats {
         guestVisits: number
         guestPlatforms?: Record<string, number>
         records?: { daily: Mark[][]; allTime: Mark[][] }
+        raced?: { days: { day: number; tracks: [string, number][] }[]; ever: [string, number][] }
         days?: Day[]
       }
       for (const v of saved.visitors ?? []) {
@@ -458,6 +522,13 @@ export class Stats {
         // A file from before the record book: seed it from the races the log still has.
         for (const race of this.races) this.enterRecords(race)
       }
+      if (saved.raced) {
+        for (const { day, tracks } of saved.raced.days) this.raced.set(day, new Map(tracks))
+        for (const [track, count] of saved.raced.ever) this.racedEver.set(track, count)
+      } else {
+        // Likewise for a file from before races were counted per circuit.
+        for (const race of this.races) this.countRace(race)
+      }
       this.purgeDays(Date.now())
       console.log(
         `[stats] loaded ${this.visitors.size} visitor(s), ${this.races.length} race(s), ` +
@@ -479,6 +550,10 @@ export class Stats {
           guestVisits: this.guestVisits,
           guestPlatforms: this.guestPlatforms,
           records: { daily: [...this.daily.values()], allTime: [...this.allTime.values()] },
+          raced: {
+            days: [...this.raced].map(([day, tracks]) => ({ day, tracks: [...tracks] })),
+            ever: [...this.racedEver]
+          },
           days: [...this.days.values()]
         })
       )

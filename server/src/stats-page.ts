@@ -1,16 +1,21 @@
 /**
  * The admin page, rendered as one HTML string.
  *
- * No framework, no client-side code beyond a meta refresh: it is a page that is read, not
- * used, and anything heavier would be a second thing to deploy and keep working. The
- * activity chart is inline SVG for the same reason: a chart library would be the first
- * dependency of a page that has none. There is no authentication here on purpose — it is
- * expected to sit behind CapRover's own basic auth, which is where a password belongs
- * rather than in the game server.
+ * No framework, no client-side code beyond a meta refresh and one `onchange` that saves a
+ * click on the circuit picker: it is a page that is read, not used, and anything heavier
+ * would be a second thing to deploy and keep working. The activity chart is inline SVG for
+ * the same reason: a chart library would be the first dependency of a page that has none.
+ * There is no authentication here on purpose — it is expected to sit behind CapRover's own
+ * basic auth, which is where a password belongs rather than in the game server.
+ *
+ * Two things it never does. It never spells out a wallet address: every string from outside
+ * reaches the HTML through `escape`, which cuts any address short on the way. And it never
+ * lists every circuit's boards: the editor will make circuits by the hundred, so the page
+ * shows one, picked from a list the record book provides.
  */
 
 import type { ClientInfo } from '../../shared/protocol'
-import { isTrackId, TRACK_IDS, trackById, type TrackId } from '../../shared/tracks'
+import { DEFAULT_TRACK, isTrackId, trackById } from '../../shared/tracks'
 import type { Bucket, Mark, Range, Stats } from './stats'
 
 const STYLE = `
@@ -38,6 +43,12 @@ const STYLE = `
   .tabs a { color: #c7d2e4; text-decoration: none; padding: 5px 12px; border-radius: 999px;
             border: 1px solid #1f2836; font-size: 13px; letter-spacing: .06em }
   .tabs a.on { background: #19d3ff; border-color: #19d3ff; color: #0b0e14; font-weight: 650 }
+  .pick { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0 0 10px }
+  .pick label { color: #7f8da8; font-size: 12px; text-transform: uppercase; letter-spacing: .06em }
+  .pick select, .pick button { background: #141a26; color: #e8ecf4; border: 1px solid #1f2836;
+                               border-radius: 8px; padding: 6px 10px; font: inherit; font-size: 13px }
+  .pick select { min-width: 220px; max-width: 100% }
+  .pick button { cursor: pointer }
   .boards { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px }
   .board { background: #141a26; border: 1px solid #1f2836; border-radius: 10px; padding: 14px 18px }
   .board h3 { margin: 0 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: #19d3ff }
@@ -84,8 +95,29 @@ const VISITORS_FILL = '#0a8db3'
 const RACES_FILL = '#b98a18'
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
+/**
+ * `text` with every wallet address in it cut to 0xa1b2...c3d4: the first four digits and the
+ * last four, wherever the address is. A driver's name can be one (some clients send the
+ * wallet as the name), and the server cuts names to 20 characters, so that one arrives as
+ * `0x` and 18 digits: any run of more than eight is cut the same way, without the tail it
+ * does not have. Eight digits are what the short form shows, so nothing shorter needs it.
+ */
+function shortAddresses(text: string): string {
+  return text.replace(
+    /0x([0-9a-f]{4})([0-9a-f]{5,})/gi,
+    (_, head: string, rest: string) => `0x${head}...${rest.length >= 36 ? rest.slice(32, 36) : ''}`
+  )
+}
+
+/**
+ * Every string from outside goes through here on its way into the page, text and attribute
+ * alike: made safe as HTML, and with any wallet address in it cut short.
+ */
 function escape(text: string): string {
-  return text.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c] as string)
+  return shortAddresses(text).replace(
+    /[&<>"]/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c] as string
+  )
 }
 
 function when(ms: number): string {
@@ -152,13 +184,38 @@ function board(title: string, marks: Mark[]): string {
   }</div>`
 }
 
-const link = (t: TrackId, r: Range) => `/stats?track=${t}&amp;range=${r}`
+/** A circuit by the name the code gives it, or by its id if it is one the code never built. */
+const circuitName = (id: string): string => (isTrackId(id) ? trackById(id).name : id)
 
-/** The range links, shared by the chart and the records: one `range` drives both. */
-function rangeTabs(track: TrackId, range: Range): string {
+/**
+ * The range links, shared by the chart and the records: one `range` drives both. They carry
+ * the circuit only when one was asked for; without it each range opens on its own most raced.
+ */
+function rangeTabs(pinned: string | null, range: Range): string {
+  const circuit = pinned === null ? '' : `track=${encodeURIComponent(pinned)}&`
   return `<div class="tabs">${RANGES.map(
-    (r) => `<a class="${r.id === range ? 'on' : ''}" href="${link(track, r.id)}">${r.label}</a>`
+    (r) => `<a class="${r.id === range ? 'on' : ''}" href="${escape(`/stats?${circuit}range=${r.id}`)}">${r.label}</a>`
   ).join('')}</div>`
+}
+
+/**
+ * The circuit picker: a list, because tabs do not survive hundreds of circuits, in a plain
+ * GET form, so it works with no script at all. With script, choosing an option sends the
+ * form and the button is a click saved.
+ */
+function circuitPicker(circuits: { track: string; races: number }[], track: string, range: Range): string {
+  const options = circuits
+    .map(
+      (c) =>
+        `<option value="${escape(c.track)}"${c.track === track ? ' selected' : ''}>${escape(circuitName(c.track))} · ${c.races} race${c.races === 1 ? '' : 's'}</option>`
+    )
+    .join('')
+  return `<form class="pick" method="get" action="/stats">
+    <input type="hidden" name="range" value="${range}">
+    <label for="track">Circuit</label>
+    <select id="track" name="track" onchange="this.form.submit()">${options}</select>
+    <button type="submit">Show</button>
+  </form>`
 }
 
 /**
@@ -223,20 +280,16 @@ function activityChart(buckets: Bucket[], range: Range): string {
   </div>`
 }
 
-/** The record boards for one circuit and range, with the links that pick them. */
-function recordsSection(stats: Stats, track: TrackId, range: Range): string {
-  const tracks = TRACK_IDS.map(
-    (t) => `<a class="${t === track ? 'on' : ''}" href="${link(t, range)}">${escape(trackById(t).name)}</a>`
-  ).join('')
+/** The record boards of one circuit over one range. */
+function boards(stats: Stats, track: string, range: Range): string {
   const laps = new Set(RACE_LAPS)
   for (const metric of stats.raceMetrics(track)) laps.add(Number(metric.slice(5)))
-  const boards = [
+  return `<div class="boards">${[
     board('Best lap', stats.records(track, 'lap', range)),
     ...[...laps]
       .sort((a, b) => a - b)
       .map((n) => board(`Best race · ${n} lap${n === 1 ? '' : 's'}`, stats.records(track, `race-${n}`, range)))
-  ].join('')
-  return `<div class="tabs">${tracks}</div>${rangeTabs(track, range)}<div class="boards">${boards}</div>`
+  ].join('')}</div>`
 }
 
 export function statsPage(
@@ -246,9 +299,18 @@ export function statsPage(
   players: number,
   query = new URLSearchParams()
 ): string {
-  const asked = query.get('track')
-  const track: TrackId = asked && isTrackId(asked) ? asked : 'city'
   const range = RANGES.find((r) => r.id === query.get('range'))?.id ?? 'all'
+  // The circuits to pick from are the ones with a time in the range, most raced first, and
+  // the most raced is what opens when none is asked for. One that is asked for stays put
+  // across ranges, even where it has no times yet, as long as the code or the book has
+  // heard of it; it then joins the list, so the picker always shows what the boards show.
+  const circuits = stats.circuits(range)
+  const asked = query.get('track')
+  const heardOf = (id: string) =>
+    isTrackId(id) || stats.raceCount(id, 'all') > 0 || stats.records(id, 'lap', 'all').length > 0
+  const pinned = asked !== null && (circuits.some((c) => c.track === asked) || heardOf(asked)) ? asked : null
+  const track = pinned ?? circuits[0]?.track ?? DEFAULT_TRACK
+  if (!circuits.some((c) => c.track === track)) circuits.push({ track, races: stats.raceCount(track, range) })
 
   const s = stats.summary()
   const platformCards = PLATFORM_CARDS.map(
@@ -320,11 +382,13 @@ export function statsPage(
   </div>
 
   <h2>Activity</h2>
-  ${rangeTabs(track, range)}
+  ${rangeTabs(pinned, range)}
   ${activityChart(stats.activity(range), range)}
 
   <h2>Records</h2>
-  ${recordsSection(stats, track, range)}
+  ${circuitPicker(circuits, track, range)}
+  ${rangeTabs(pinned, range)}
+  ${boards(stats, track, range)}
 
   <h2>Visitors</h2>
   ${
