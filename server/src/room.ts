@@ -118,6 +118,7 @@ export class Room {
   private readonly bots = new Map<number, Bot>()
   private nextId = 1
   private tick = 0
+  private lastStepMs = 0
   private phase: RacePhase = 'lobby'
   private phaseEndsMs = 0
   private raceStartMs = 0
@@ -432,11 +433,15 @@ export class Room {
    * `serverNow / TICK_MS`. A room that started counting at zero when it was created would
    * see every input as tens of thousands of ticks in the future and throw them all away.
    */
-  step(nowMs: number, tick: number): void {
+  step(nowMs: number, tick: number, due = tick): void {
     this.tick = tick
     this.updatePhase(nowMs)
     const racing = this.phase === 'racing'
-    const clock = { tick: this.tick, nowMs, racing }
+    // How long the room went without a step before this one, beyond the one tick between
+    // steps: the process stalled, and what the clients sent meanwhile arrives all at once.
+    const stalledTicks = this.lastStepMs > 0 ? Math.max(0, Math.floor((nowMs - this.lastStepMs) / TICK_MS) - 1) : 0
+    this.lastStepMs = nowMs
+    const clock = { tick: this.tick, due, stalledTicks, nowMs, racing }
 
     for (const racer of this.racers()) {
       let events: GameEvent[]

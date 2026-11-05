@@ -50,8 +50,9 @@ class Bot {
   private rtt = 80
   private pinged = false
   private lastRunAt = 0
-  /** Steps owed, fractional. */
+  /** Steps owed, fractional, and the rate they are owed at (the drift correction). */
   private owed = 0
+  private rate = 1
   private stepTimer?: NodeJS.Timeout
   private pingTimer?: NodeJS.Timeout
   private pingId = 1
@@ -104,17 +105,20 @@ class Bot {
       this.owed = 0
       return
     }
+    // The time since the last call is owed first, and only then measured against the server:
+    // a stall's worth of steps is already owed, and jumping for it as well moved the clock on
+    // twice over and left it a stall ahead of the server, where it can never step back from.
+    this.owed += ((now - this.lastRunAt) / TICK_MS) * this.rate
+    this.lastRunAt = now
     let error = (now + this.tickOffset) / TICK_MS - (this.sim.tick - 1 + this.owed)
-    // Far behind (a stall, a slow machine): skip forward to the server's tick, as the scene
-    // does. A slow-motion cheat would not.
+    // Far behind (a slow machine): skip forward to the server's tick, as the scene does. A
+    // slow-motion cheat would not.
     if (error > JUMP_BEHIND_TICKS && this.sim.cheat !== 'slowmo') {
       this.sim.skip(Math.floor(error))
       error -= Math.floor(error)
     }
     const beyond = Math.sign(error) * Math.max(0, Math.abs(error) - DRIFT_DEADBAND_TICKS)
-    const rate = 1 + clamp(beyond * DRIFT_GAIN, -MAX_DRIFT_CORRECTION, MAX_DRIFT_CORRECTION)
-    this.owed += ((now - this.lastRunAt) / TICK_MS) * rate
-    this.lastRunAt = now
+    this.rate = 1 + clamp(beyond * DRIFT_GAIN, -MAX_DRIFT_CORRECTION, MAX_DRIFT_CORRECTION)
     let steps = Math.floor(this.owed)
     // Past the cap the steps are skipped, not simulated: the tick moves on and the car stays
     // where it was, which is what the scene does.

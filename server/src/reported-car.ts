@@ -63,10 +63,19 @@ export const PARK_POS: Vec3 = { x: -200, y: -60, z: -200 }
 
 export type Fix = Extract<ServerMessage, { t: 'fix' }>
 export type Infraction = 'speed' | 'continuity' | 'checkpoint' | 'charge' | 'clock' | 'start'
-/** What the room tells the car every tick. */
-export type RoomClock = { tick: number; nowMs: number; racing: boolean }
+/**
+ * What the room tells the car every tick. `due` is the loop's tick by the wall clock, which
+ * `tick` trails by a few while the loop catches up after a stall; `stalledTicks` is how long
+ * the room had gone without a step before this one.
+ */
+export type RoomClock = { tick: number; due: number; stalledTicks: number; nowMs: number; racing: boolean }
 
-type Sample = OwnState & { /** Room clock when the room first saw it waiting, in ms. */ seenMs?: number }
+type Sample = OwnState & {
+  /** Room clock when the room first saw it waiting, in ms. */
+  seenMs?: number
+  /** How long the room had been stalled when it first saw it: see envelope 6. */
+  stalled?: number
+}
 
 /** What the server has seen of the car across samples, for its points and its battery. */
 type Watch = {
@@ -279,12 +288,13 @@ export class ReportedCar extends RaceCar {
       if (this.respawnMs <= 0) {
         const spot = this.respawnSpot()
         events.push({ t: 'respawn', id: this.id })
-        this.fix('respawn', spot.pos, quatFromEulerDegrees(0, spot.yaw, 0), this.state.charge, clock.tick)
+        this.fix('respawn', spot.pos, quatFromEulerDegrees(0, spot.yaw, 0), this.state.charge, clock.due)
       }
     }
     while (this.queue.length > 0) {
       const s = this.queue[0]
       s.seenMs ??= clock.nowMs
+      s.stalled ??= clock.stalledTicks
       if (this.newestInput < s.tick && clock.nowMs - s.seenMs < TOLERANCE.sampleWaitMs) break
       this.queue.shift()
       this.judged = Math.max(this.judged, s.tick)
@@ -329,9 +339,13 @@ export class ReportedCar extends RaceCar {
     }
     if (has(s, CarFlag.Grounded) && !this.nearSolid(s.pos)) broken.set('speed', 'grounded on nothing')
 
-    // 6. Clock: within a window of the room's tick, now.
-    if (s.tick > clock.tick + TOLERANCE.maxLeadTicks) broken.set('clock', `${s.tick - clock.tick} ticks ahead`)
-    if (s.tick < clock.tick - TOLERANCE.maxLagTicks) broken.set('clock', `${clock.tick - s.tick} ticks behind`)
+    // 6. Clock: within a window of the loop's tick now, by the wall clock. Behind, the window
+    // also stretches by however long the room was stalled when the sample reached it: what
+    // a client sent during a stall of the server's arrives after it, all at once, and the
+    // oldest of it is late through no fault of the client's.
+    const lag = TOLERANCE.maxLagTicks + (s.stalled ?? 0)
+    if (s.tick > clock.due + TOLERANCE.maxLeadTicks) broken.set('clock', `${s.tick - clock.due} ticks ahead`)
+    if (s.tick < clock.due - lag) broken.set('clock', `${clock.due - s.tick} ticks behind`)
 
     // 7. The start: on the grid slot until the GO, give or take the tick the client may
     // round its own GO to.
@@ -625,7 +639,7 @@ export class ReportedCar extends RaceCar {
       this.recent = []
       this.invalid = true
       const s = this.state
-      this.fix('envelope', s.pos, s.rot, s.charge, clock.tick, s)
+      this.fix('envelope', s.pos, s.rot, s.charge, clock.due, s)
     }
   }
 

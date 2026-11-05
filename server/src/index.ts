@@ -237,7 +237,7 @@ async function main(): Promise<void> {
     }
     for (let i = 0; i < toRun; i++) {
       ticksRun++
-      rooms.step(now(), ticksRun)
+      rooms.step(now(), ticksRun, due)
     }
   }
   setInterval(loop, Math.max(1, Math.floor(TICK_MS / 2)))

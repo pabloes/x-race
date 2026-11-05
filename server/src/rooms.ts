@@ -117,9 +117,10 @@ export class Rooms {
     if (room && room.playerCount === 0) this.solo.delete(connection)
   }
 
-  step(nowMs: number, tick: number): void {
+  /** @param due the loop's tick by the wall clock, ahead of `tick` while it catches up. */
+  step(nowMs: number, tick: number, due = tick): void {
     this.tick = tick
-    this.shared.step(nowMs, tick)
-    for (const room of this.solo.values()) room.step(nowMs, tick)
+    this.shared.step(nowMs, tick, due)
+    for (const room of this.solo.values()) room.step(nowMs, tick, due)
   }
 }

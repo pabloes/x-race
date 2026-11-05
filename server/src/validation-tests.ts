@@ -13,7 +13,8 @@
  * bring the fix and keep the race out of the record book; a stall and a skip forward of
  * five seconds costs exactly those five seconds; a checkpoint reached sooner than
  * the racing line allows does not count; a new room's welcome carries the loop's tick, and
- * no fix is stamped behind the room's clock.
+ * no fix is stamped behind the room's clock; and a stall of the server's own process, of a
+ * second or three, costs an honest client nothing.
  */
 
 import { CHARGE, TICK_DT, TICK_MS } from '../../shared/constants'
@@ -79,6 +80,12 @@ function race(
      * then a skip forward by as many, as the scene does after a stall.
      */
     stall?: number
+    /**
+     * Ticks the server's process stalls for, ten seconds into the race: no steps and nothing
+     * read meanwhile, then what queued up read all at once and the loop's catch-up, as in
+     * index.ts, while the client carries on.
+     */
+    serverStall?: number
   } = {}
 ): Race {
   const lag = opts.lag ?? 0
@@ -103,6 +110,9 @@ function race(
   let snapshotTick = -Infinity
   const line = checkpointsOf(trackById(trackId))
   let stalled = 0
+  /** The room's tick, which trails the wall clock's while the loop catches up. */
+  let served = tick - 1
+  let serverStalled = 0
 
   let started = false
   let afterEnd = 0
@@ -110,7 +120,9 @@ function race(
   const limit = (opts.maxSeconds ?? 150) * 60
   for (let i = 0; i < limit + 60 * 60; i++, tick++) {
     const nowMs = tick * TICK_MS
-    while (up.queue.length > 0 && up.queue[0].due <= tick) {
+    const frozen = opts.serverStall !== undefined && raceTicks >= 1200 && serverStalled < opts.serverStall
+    if (frozen) serverStalled++
+    while (!frozen && up.queue.length > 0 && up.queue[0].due <= tick) {
       const m = up.queue.shift()!.message
       switch (m.t) {
         case 'in':
@@ -130,7 +142,11 @@ function race(
           break
       }
     }
-    room.step(nowMs, tick)
+    if (!frozen) {
+      // index.ts: at most 8 ticks of catch-up a pass, and past that the backlog is dropped.
+      if (tick - served > 8) served = tick - 8
+      while (served < tick) room.step(nowMs, ++served, tick)
+    }
     while (down.queue.length > 0 && down.queue[0].due <= tick) {
       const m = down.queue.shift()!.message
       client.onMessage(m)
@@ -199,6 +215,14 @@ function stall(reference: Race): void {
     timed !== null && Math.abs(timed.server - timed.real) <= TICK_MS,
     timed ? `server ${timed.server.toFixed(1)} ms, crossed at ${timed.real.toFixed(1)} ms` : 'no lap'
   )
+}
+
+/** The server's process stalls mid-race while the client goes on sending: no infraction. */
+function serverStall(ticks: number): void {
+  console.log(`the server stalls ${(ticks / 60).toFixed(0)} s mid-race (catch-up capped at 8 ticks):`)
+  const r = race('city', { serverStall: ticks, lag: 3, jitter: 1 })
+  check('the race finished, every sample accepted', r.finishMs !== null && r.car.totals.rejected === 0, describe(r))
+  check('no fix stamped behind the room', r.fixesBehind === 0)
 }
 
 function describe(r: Race): string {
@@ -322,7 +346,8 @@ function early(speed: number): { car: ReportedCar; fixes: Fix[] } {
       const wire = encodeOwnState({ tick, pos, rot, vel, steer: 0, spin: 0, susp: [0, 0, 0, 0], flags: 0, charge: CHARGE.initial })
       car.onInputs([[tick, 0]], tick)
       car.onSamples([wire])
-      car.step(1 / 60, { tick: ++roomTick, nowMs: roomTick * TICK_MS, racing: true })
+      ++roomTick
+      car.step(1 / 60, { tick: roomTick, due: roomTick, stalledTicks: 0, nowMs: roomTick * TICK_MS, racing: true })
     }
   }
   const across = (i: number, metres: number): Vec3 => {
@@ -383,7 +408,7 @@ function setPieces(trackId: TrackId): void {
         judge.onSamples([encodeOwnState(state)])
         samples++
       }
-      judge.step(TICK_DT, { tick: t, nowMs: t * TICK_MS, racing: false })
+      judge.step(TICK_DT, { tick: t, due: t, stalledTicks: 0, nowMs: t * TICK_MS, racing: false })
     }
     world.dispose()
     if (judge.infractionCount > 0) broken.push(`${sc.name}: ${JSON.stringify(judge.infractions)}`)
@@ -432,6 +457,8 @@ if (!process.env.ONLY) honest('skyline', 0, 0)
 honest('city', 6, 3)
 honest('skyline', 12, 4)
 for (const cheat of process.env.ONLY ? CHEATS.filter((c) => c === process.env.ONLY) : CHEATS) cheating(cheat)
+serverStall(60)
+serverStall(180)
 records()
 earlyCheckpoint()
 welcomeTick()
