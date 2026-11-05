@@ -2,13 +2,16 @@
  * The admin page, rendered as one HTML string.
  *
  * No framework, no client-side code beyond a meta refresh: it is a page that is read, not
- * used, and anything heavier would be a second thing to deploy and keep working. There is
- * no authentication here on purpose — it is expected to sit behind CapRover's own basic
- * auth, which is where a password belongs rather than in the game server.
+ * used, and anything heavier would be a second thing to deploy and keep working. The
+ * activity chart is inline SVG for the same reason: a chart library would be the first
+ * dependency of a page that has none. There is no authentication here on purpose — it is
+ * expected to sit behind CapRover's own basic auth, which is where a password belongs
+ * rather than in the game server.
  */
 
+import type { ClientInfo } from '../../shared/protocol'
 import { isTrackId, TRACK_IDS, trackById, type TrackId } from '../../shared/tracks'
-import type { Mark, Range, Stats } from './stats'
+import type { Bucket, Mark, Range, Stats } from './stats'
 
 const STYLE = `
   :root { color-scheme: dark }
@@ -23,6 +26,7 @@ const STYLE = `
           padding: 16px 20px; min-width: 150px }
   .n { font-size: 30px; font-weight: 650; color: #19d3ff }
   .l { color: #7f8da8; font-size: 13px; text-transform: uppercase; letter-spacing: .06em }
+  .mix { color: #6b7a93; font-size: 12px; margin-top: 2px }
   table { border-collapse: collapse; width: 100%; margin-top: 4px }
   th { text-align: left; font-size: 12px; text-transform: uppercase; letter-spacing: .06em;
        color: #7f8da8; border-bottom: 1px solid #1f2836; padding: 8px 10px 8px 0 }
@@ -38,6 +42,13 @@ const STYLE = `
   .board { background: #141a26; border: 1px solid #1f2836; border-radius: 10px; padding: 14px 18px }
   .board h3 { margin: 0 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: #19d3ff }
   .time { font-family: ui-monospace, SFMono-Regular, Menlo, monospace }
+  .ex { white-space: nowrap }
+  .chart { background: #141a26; border: 1px solid #1f2836; border-radius: 10px; padding: 14px 18px 10px }
+  .chart svg { display: block; width: 100%; height: auto; max-width: 960px }
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px; color: #c7d2e4; margin: 0 0 10px }
+  .swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px;
+            vertical-align: -1px; margin-right: 6px }
+  .chart p { margin: 8px 0 0; font-size: 13px }
 `
 
 const RANGES: { id: Range; label: string }[] = [
@@ -47,8 +58,31 @@ const RANGES: { id: Range; label: string }[] = [
   { id: 'year', label: 'YEAR' },
   { id: 'all', label: 'ALL TIME' }
 ]
+/** What each range covers, for the chart's summary line. */
+const RANGE_TEXT: Record<Range, string> = {
+  today: 'Today',
+  week: 'Last 7 days',
+  month: 'Last 30 days',
+  year: 'Last 12 months',
+  all: 'All time'
+}
 /** Race lengths that always get a board, timed or not; others appear once someone sets one. */
 const RACE_LAPS = [1, 3, 5]
+/** The cards beside "unique wallets": wallets that have joined from each platform. */
+const PLATFORM_CARDS: { id: ClientInfo['platform']; label: string }[] = [
+  { id: 'desktop', label: 'on desktop' },
+  { id: 'web', label: 'on web' },
+  { id: 'mobile', label: 'on mobile' },
+  { id: 'vr', label: 'in VR' }
+]
+
+/**
+ * The two series' fills: the page's cyan and gold, stepped down so they read as fills on
+ * the dark card and stay apart under every kind of colour blindness (checked, not guessed).
+ */
+const VISITORS_FILL = '#0a8db3'
+const RACES_FILL = '#b98a18'
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
 function escape(text: string): string {
   return text.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c] as string)
@@ -71,6 +105,35 @@ function clock(ms: number): string {
   return `${minutes}:${seconds.toFixed(2).padStart(5, '0')}`
 }
 
+/** "Mobile · iPhone", "Desktop"...: what the visitor table says about the explorer. */
+function explorer(platform: ClientInfo['platform'], os: ClientInfo['os']): string {
+  switch (platform) {
+    case 'desktop':
+      return 'Desktop'
+    case 'web':
+      return 'Web'
+    case 'vr':
+      return 'VR'
+    case 'mobile':
+      return os === 'ios' ? 'Mobile · iPhone' : os === 'android' ? 'Mobile · Android' : 'Mobile'
+    default:
+      return 'Unknown'
+  }
+}
+
+/** "3 Nov" for a day bucket, "Nov 2026" for a month one. */
+function bucketLabel(date: string): string {
+  const [year, month, day] = date.split('-')
+  const name = MONTHS[Number(month) - 1]
+  return day ? `${Number(day)} ${name}` : `${name} ${year}`
+}
+
+/** 1, 2, 5, 10, 20, 50...: the first of those at or above `v`, so the axis reads in round numbers. */
+function niceStep(v: number): number {
+  const scale = 10 ** Math.floor(Math.log10(Math.max(v, 1)))
+  return [1, 2, 5, 10].map((n) => n * scale).find((n) => n >= v) ?? 10 * scale
+}
+
 function board(title: string, marks: Mark[]): string {
   const rows = marks
     .map(
@@ -89,17 +152,81 @@ function board(title: string, marks: Mark[]): string {
   }</div>`
 }
 
+const link = (t: TrackId, r: Range) => `/stats?track=${t}&amp;range=${r}`
+
+/** The range links, shared by the chart and the records: one `range` drives both. */
+function rangeTabs(track: TrackId, range: Range): string {
+  return `<div class="tabs">${RANGES.map(
+    (r) => `<a class="${r.id === range ? 'on' : ''}" href="${link(track, r.id)}">${r.label}</a>`
+  ).join('')}</div>`
+}
+
+/**
+ * Unique visitors and finished races per bucket as grouped bars: a `<g class="bars">` per
+ * bucket with the two bars side by side, a quiet grid behind them and the labels in the
+ * page's muted ink. Every bar carries its value in a `<title>`, which is the tooltip a
+ * browser gives for free, and the summary line under the chart says the totals in words.
+ */
+function activityChart(buckets: Bucket[], range: Range): string {
+  const W = 960
+  const H = 280
+  const left = 44
+  const right = 12
+  const top = 16
+  const bottom = 36
+  const plotW = W - left - right
+  const plotH = H - top - bottom
+  const base = H - bottom
+
+  const peak = Math.max(1, ...buckets.map((b) => Math.max(b.visitors, b.races)))
+  const step = niceStep(peak / 4)
+  const scaleMax = step * Math.ceil(peak / step)
+  const y = (v: number) => base - (v / scaleMax) * plotH
+
+  const grid: string[] = []
+  for (let v = 0; v <= scaleMax; v += step) {
+    grid.push(
+      `<line x1="${left}" x2="${W - right}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}" stroke="${v === 0 ? '#2a3444' : '#1f2836'}"/>` +
+        `<text x="${left - 8}" y="${y(v).toFixed(1)}" text-anchor="end" dominant-baseline="middle" fill="#7f8da8" font-size="12">${v}</text>`
+    )
+  }
+
+  const n = buckets.length
+  const slot = plotW / n
+  // Two bars, a 2px gap between them, and never wider than reads as a bar on a quiet day.
+  const group = Math.min(slot * 0.72, 64)
+  const bar = (group - 2) / 2
+  // At most twelve labels along the axis, or thirty days would run into each other.
+  const every = Math.ceil(n / 12)
+  const bars = buckets.map((b, i) => {
+    const centre = left + slot * (i + 0.5)
+    const x0 = centre - group / 2
+    const label = bucketLabel(b.date)
+    const rect = (x: number, v: number, fill: string, what: string) =>
+      v > 0
+        ? `<rect x="${x.toFixed(1)}" y="${y(v).toFixed(1)}" width="${bar.toFixed(1)}" height="${(base - y(v)).toFixed(1)}" rx="2" fill="${fill}"><title>${label}: ${v} ${what}</title></rect>`
+        : ''
+    const tick =
+      i % every === 0
+        ? `<text x="${centre.toFixed(1)}" y="${base + 18}" text-anchor="middle" fill="#7f8da8" font-size="12">${label}</text>`
+        : ''
+    return `<g class="bars">${rect(x0, b.visitors, VISITORS_FILL, 'unique visitors')}${rect(x0 + bar + 2, b.races, RACES_FILL, 'races completed')}${tick}</g>`
+  })
+
+  const visitors = buckets.reduce((sum, b) => sum + b.visitors, 0)
+  const races = buckets.reduce((sum, b) => sum + b.races, 0)
+  const summary = `${RANGE_TEXT[range]}: ${visitors} unique visitor${visitors === 1 ? '' : 's'}, ${races} race${races === 1 ? '' : 's'} completed.`
+  return `<div class="chart">
+    <div class="legend"><span><span class="swatch" style="background:${VISITORS_FILL}"></span>Unique visitors</span><span><span class="swatch" style="background:${RACES_FILL}"></span>Races completed</span></div>
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${summary}"><title>${summary}</title>${grid.join('')}${bars.join('')}</svg>
+    <p class="muted">${summary} ${n === 1 ? 'One bar group' : `${n} bar groups`}, ${range === 'year' || range === 'all' ? 'one per month' : 'one per day'}.</p>
+  </div>`
+}
+
 /** The record boards for one circuit and range, with the links that pick them. */
-function recordsSection(stats: Stats, query: URLSearchParams): string {
-  const asked = query.get('track')
-  const track: TrackId = asked && isTrackId(asked) ? asked : 'city'
-  const range = RANGES.find((r) => r.id === query.get('range'))?.id ?? 'all'
-  const link = (t: TrackId, r: Range) => `/stats?track=${t}&amp;range=${r}`
+function recordsSection(stats: Stats, track: TrackId, range: Range): string {
   const tracks = TRACK_IDS.map(
     (t) => `<a class="${t === track ? 'on' : ''}" href="${link(t, range)}">${escape(trackById(t).name)}</a>`
-  ).join('')
-  const ranges = RANGES.map(
-    (r) => `<a class="${r.id === range ? 'on' : ''}" href="${link(track, r.id)}">${r.label}</a>`
   ).join('')
   const laps = new Set(RACE_LAPS)
   for (const metric of stats.raceMetrics(track)) laps.add(Number(metric.slice(5)))
@@ -109,7 +236,7 @@ function recordsSection(stats: Stats, query: URLSearchParams): string {
       .sort((a, b) => a - b)
       .map((n) => board(`Best race · ${n} lap${n === 1 ? '' : 's'}`, stats.records(track, `race-${n}`, range)))
   ].join('')
-  return `<div class="tabs">${tracks}</div><div class="tabs">${ranges}</div><div class="boards">${boards}</div>`
+  return `<div class="tabs">${tracks}</div>${rangeTabs(track, range)}<div class="boards">${boards}</div>`
 }
 
 export function statsPage(
@@ -119,12 +246,24 @@ export function statsPage(
   players: number,
   query = new URLSearchParams()
 ): string {
+  const asked = query.get('track')
+  const track: TrackId = asked && isTrackId(asked) ? asked : 'city'
+  const range = RANGES.find((r) => r.id === query.get('range'))?.id ?? 'all'
+
   const s = stats.summary()
+  const platformCards = PLATFORM_CARDS.map(
+    (p) => `<div class="card"><div class="n">${s.byPlatform[p.id]}</div><div class="l">${p.label}</div></div>`
+  ).join('')
+  // Guests are one visitor between them, so their platforms are a mix under one number.
+  const guestMix = PLATFORM_CARDS.filter((p) => s.guestPlatforms[p.id])
+    .map((p) => `${p.id} ${s.guestPlatforms[p.id]}`)
+    .join(' · ')
   const visitors = s.visitors
     .map(
       (v) => `<tr>
         <td>${escape(v.name)}</td>
         <td class="addr">${escape(v.address ?? '')}</td>
+        <td class="ex" title="${escape(v.agent ?? '')}">${explorer(v.platform, v.os)}</td>
         <td>${v.visits}</td>
         <td>${v.races}</td>
         <td class="muted">${when(v.firstSeenAt)}</td>
@@ -173,17 +312,24 @@ export function statsPage(
   <p class="sub">${escape(engine)} · ${rooms} room(s) · ${players} online · up since ${when(s.startedAt)}</p>
   <div class="cards">
     <div class="card"><div class="n">${s.uniqueVisitors}</div><div class="l">unique wallets</div></div>
-    <div class="card"><div class="n">${s.guestVisits}</div><div class="l">guest joins</div></div>
+    ${platformCards}
+    <div class="card"><div class="n">${s.guestVisits}</div><div class="l">guest joins</div>${
+      guestMix ? `<div class="mix">${guestMix}</div>` : ''
+    }</div>
     <div class="card"><div class="n">${s.races}</div><div class="l">races logged</div></div>
   </div>
 
+  <h2>Activity</h2>
+  ${rangeTabs(track, range)}
+  ${activityChart(stats.activity(range), range)}
+
   <h2>Records</h2>
-  ${recordsSection(stats, query)}
+  ${recordsSection(stats, track, range)}
 
   <h2>Visitors</h2>
   ${
     visitors
-      ? `<table><tr><th>Name</th><th>Address</th><th>Joins</th><th>Races</th><th>First seen</th><th>Last seen</th></tr>${visitors}</table>`
+      ? `<table><tr><th>Name</th><th>Address</th><th>Explorer</th><th>Joins</th><th>Races</th><th>First seen</th><th>Last seen</th></tr>${visitors}</table>`
       : '<p class="empty">No signed-in visitors yet.</p>'
   }
 
