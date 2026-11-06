@@ -9,6 +9,9 @@
  * makes remote cars perfectly smooth at an arbitrary frame rate while the authoritative
  * simulation stays on its fixed tick.
  *
+ * Our own car is not drawn from here since protocol v4: the scene simulates it (see
+ * `own-car.ts`) and only reads the race half of its entry, from the newest snapshot.
+ *
  * Two edge cases matter:
  *  - If the newest snapshot is older than the render time (a late or lost packet), cars
  *    are dead-reckoned from their last known velocity, but only for MAX_EXTRAPOLATION_MS;
@@ -17,12 +20,7 @@
  *    out of existence; it simply uses whichever snapshot has it.
  */
 
-import {
-  INTERPOLATION_DELAY_MS,
-  LOCAL_INTERPOLATION_DELAY_MS,
-  MAX_EXTRAPOLATION_MS,
-  SNAPSHOT_BUFFER_MS
-} from '../../../shared/constants'
+import { INTERPOLATION_DELAY_MS, MAX_EXTRAPOLATION_MS, SNAPSHOT_BUFFER_MS, TICK_MS } from '../../../shared/constants'
 import { quatSlerp, type Quat, type Vec3 } from '../../../shared/math'
 import { decodeCar, type CarState, type RaceState, type WireCar } from '../../../shared/protocol'
 
@@ -30,6 +28,8 @@ export type Snapshot = {
   tick: number
   /** Server clock when this snapshot was produced. */
   serverTime: number
+  /** Wall clock (`Date.now()`) when it arrived here, for `tickFloor`. */
+  arrivedAt: number
   cars: Map<number, CarState>
   race: RaceState
 }
@@ -59,7 +59,7 @@ export class SnapshotBuffer {
     return this.snapshots.length
   }
 
-  push(tick: number, serverTime: number, cars: WireCar[], race: RaceState): void {
+  push(tick: number, serverTime: number, cars: WireCar[], race: RaceState, arrivedAt: number): void {
     const previous = this.snapshots[this.snapshots.length - 1]
     if (previous) {
       // Out-of-order delivery: an older snapshot has nothing to add.
@@ -71,7 +71,7 @@ export class SnapshotBuffer {
       const car = decodeCar(wire)
       map.set(car.id, car)
     }
-    this.snapshots.push({ tick, serverTime, cars: map, race })
+    this.snapshots.push({ tick, serverTime, arrivedAt, cars: map, race })
     const cutoff = serverTime - SNAPSHOT_BUFFER_MS
     while (this.snapshots.length > 2 && this.snapshots[0].serverTime < cutoff) this.snapshots.shift()
   }
@@ -87,15 +87,35 @@ export class SnapshotBuffer {
   }
 
   /**
+   * A tick the server has certainly reached by `wallNow`: a snapshot's tick plus the time
+   * since it arrived, which falls short of the server by the time it took to get here. The
+   * best of the buffered ones, so the floor is as tight as the quickest delivery allowed.
+   * Unlike the ping clock it cannot run ahead of the server however lopsided the round trip
+   * is; null with no snapshot yet.
+   */
+  tickFloor(wallNow: number): number | null {
+    let floor: number | null = null
+    for (const s of this.snapshots) {
+      const reached = s.tick + (wallNow - s.arrivedAt) / TICK_MS
+      if (floor === null || reached > floor) floor = reached
+    }
+    return floor
+  }
+
+  /** The newest snapshot as it arrived, for what has to be current rather than smooth. */
+  latest(): Snapshot | null {
+    return this.snapshots[this.snapshots.length - 1] ?? null
+  }
+
+  /**
    * Dead reckoning for one car past the newest snapshot.
    *
    * Position continues along the last reported velocity, which over a few tens of
    * milliseconds is accurate to the acceleration term — millimetres. **Orientation is the
    * part that matters more than it looks.** Holding the last rotation while the position
    * keeps sliding is what a 20 Hz stutter looks like on a car that is cornering: the body
-   * freezes, then steps a few degrees the moment the next snapshot lands. Your own car is
-   * rendered close enough to the present that it is dead reckoning most frames at internet
-   * latency, so that step is on screen twenty times a second.
+   * freezes, then steps a few degrees the moment the next snapshot lands, and on a late
+   * packet that is on screen for every car at once.
    *
    * There is no angular velocity on the wire, and adding one to fix this would be sending
    * a value the server already implies: the rotation is continued along the arc between the
@@ -132,67 +152,13 @@ export class SnapshotBuffer {
   }
 
   /**
-   * Samples one car at an arbitrary server instant, interpolating when the buffer
-   * brackets it and dead-reckoning when it does not. Used for the local car, which is
-   * rendered on its own, shorter delay.
-   */
-  private sampleAt(target: number, id: number): SampledCar | null {
-    const newest = this.snapshots[this.snapshots.length - 1]
-    if (target >= newest.serverTime) {
-      const car = newest.cars.get(id)
-      if (!car) return null
-      const before = this.snapshots[this.snapshots.length - 2]?.cars.get(id)
-      return this.deadReckon(car, before, target - newest.serverTime, this.newestSpan())
-    }
-    let after = this.snapshots.length - 1
-    while (after > 0 && this.snapshots[after - 1].serverTime > target) after--
-    const b = this.snapshots[after]
-    const a = this.snapshots[after - 1] ?? b
-    const from = a.cars.get(id)
-    const to = b.cars.get(id)
-    if (!to) return null
-    if (!from) return { ...to, extrapolated: false }
-    const span = b.serverTime - a.serverTime
-    const t = span > 0 ? (target - a.serverTime) / span : 0
-    return {
-      ...to,
-      pos: lerpVec(from.pos, to.pos, t),
-      rot: quatSlerp(from.rot, to.rot, t),
-      vel: lerpVec(from.vel, to.vel, t),
-      steer: lerpNum(from.steer, to.steer, t),
-      spin: lerpAngle(from.spin, to.spin, t),
-      susp: [
-        lerpNum(from.susp[0], to.susp[0], t),
-        lerpNum(from.susp[1], to.susp[1], t),
-        lerpNum(from.susp[2], to.susp[2], t),
-        lerpNum(from.susp[3], to.susp[3], t)
-      ],
-      charge: lerpNum(from.charge, to.charge, t),
-      extrapolated: false
-    }
-  }
-
-  /**
    * Samples every car at the render instant.
    * @returns an empty map until at least one snapshot has arrived.
    */
-  sample(localNow: number, localCarId = -1): Map<number, SampledCar> {
+  sample(localNow: number): Map<number, SampledCar> {
     const out = new Map<number, SampledCar>()
     if (this.snapshots.length === 0) return out
     const target = this.renderTime(localNow)
-    // Your own car is sampled much closer to the present: see LOCAL_INTERPOLATION_DELAY_MS.
-    //
-    // And closer still on a short connection. The delay only has to cover the time until
-    // the next snapshot can plausibly arrive, which is half a round trip plus a little
-    // jitter; on a server running on the same machine that is a couple of milliseconds,
-    // and holding the full delay there is 20 ms of lag paid for nothing. The constant
-    // stays as the ceiling for a real connection.
-    const localDelay = Math.max(10, Math.min(this.rtt / 2 + 8, LOCAL_INTERPOLATION_DELAY_MS))
-    const localTarget = localNow + this.clockOffset - localDelay
-    if (localCarId >= 0 && localTarget !== target) {
-      const mine = this.sampleAt(localTarget, localCarId)
-      if (mine) out.set(localCarId, mine)
-    }
     const newest = this.snapshots[this.snapshots.length - 1]
 
     if (target >= newest.serverTime) {
@@ -267,7 +233,7 @@ function lerpVec(a: Vec3, b: Vec3, t: number): Vec3 {
   return { x: lerpNum(a.x, b.x, t), y: lerpNum(a.y, b.y, t), z: lerpNum(a.z, b.z, t) }
 }
 
-function lerpAngle(a: number, b: number, t: number): number {
+export function lerpAngle(a: number, b: number, t: number): number {
   const TAU = Math.PI * 2
   let d = (b - a) % TAU
   if (d > Math.PI) d -= TAU

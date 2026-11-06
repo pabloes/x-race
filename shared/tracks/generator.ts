@@ -1,6 +1,6 @@
 /**
  * Turns a `TrackDefinition` into a `Track`, authored once and consumed by both sides:
- *  - the server turns every `Surface` / `Obstacle` into a Rapier collider
+ *  - the server turns every `Surface` / `Obstacle` into a cannon-es collider
  *  - the scene turns the same list into boxes with MeshRenderer + MeshCollider
  *
  * Scene-local coordinates of a 32 x 32 parcel scene (512 x 512 m), Y up, road surfaces at

@@ -6,9 +6,9 @@
 # file for the same reason.
 #
 # Two stages. The first type-checks and bundles our TypeScript into a single ESM file with
-# esbuild; the second installs only the runtime dependencies (`ws` and the Rapier wasm
-# package) and copies that file in, so no compiler, no sources and no dev dependencies ever
-# reach the running container.
+# esbuild; the second installs only the runtime dependencies (`ws` and cannon-es) and
+# copies that file in, so no compiler, no sources and no dev dependencies ever reach the
+# running container.
 
 FROM node:20-alpine AS build
 WORKDIR /app
@@ -40,8 +40,8 @@ RUN mkdir -p /data && chown node:node /data
 ENV PORT=8787
 EXPOSE 8787
 
-# Restart the container if the simulation stops answering. The start period covers the
-# Rapier wasm init, which takes a moment on a cold boot.
+# Restart the container if the simulation stops answering. The start period covers
+# building every circuit's world on a cold boot.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD wget -qO- "http://127.0.0.1:${PORT}/health" > /dev/null || exit 1
 

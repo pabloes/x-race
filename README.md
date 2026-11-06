@@ -1,14 +1,16 @@
 # ELON RACE — Decentraland
 
-Carreras multijugador con **físicas autoritativas en servidor**: Rapier a paso fijo de 60 Hz
-en Node, instantáneas a 30 Hz por WebSocket, e interpolación en el cliente de Decentraland.
+Carreras multijugador en **modo fantasma**: cada jugador simula su propio coche en la escena
+con el mismo código que el servidor (cannon-es a paso fijo de 60 Hz), y el servidor lleva la
+carrera, valida lo que cada cliente informa y lo corrige si hace falta. Los demás coches
+llegan en instantáneas a 30 Hz por WebSocket y se interpolan en el cliente de Decentraland.
 El escenario tiene rampas, obstáculos que hay que sobrevolar, barra de carga y una
 **carrera por el techo boca abajo**, el truco que Tesla enseñó con el Roadster.
 
 ```
 shared/    protocolo, constantes y trazado: la única fuente de verdad para ambos lados
-server/    simulación autoritativa (Node + Rapier) + banco de pruebas y bots
-scene/     cliente Decentraland SDK7: solo dibuja lo que el servidor le dice
+server/    autoridad de la carrera (Node + cannon-es): valida los coches informados, simula los bots, banco de pruebas
+scene/     cliente Decentraland SDK7: simula su coche y dibuja el resto
 ```
 
 ## Arrancar
@@ -59,6 +61,17 @@ Herramientas de desarrollo, sin explorador de por medio:
 npm run test:features    # 13 escenarios dirigidos: salto, propulsores, techo invertido
 npm run harness          # una vuelta completa con piloto automático y telemetría
 npm run bot -- 4 60      # 4 clientes headless contra el servidor, con métricas de red
+START=1 npm run bot -- 2 100   # y además corren carreras de una vuelta (salen en /stats)
+```
+
+**Lag simulado.** Para sentir una conexión mala sin salir de esta máquina, el servidor
+local admite `LAG_MS` (ida y vuelta que se añade a cada conexión, mitad en cada sentido) y
+`JITTER_MS` (hasta cuánto más, al azar, por mensaje). La entrega mantiene el orden, como un
+socket TCP real, así que un mensaje tardío retiene a los que vienen detrás, igual que un
+parón. Vale tanto para la preview como para los bots, y `/health` lo informa:
+
+```bash
+LAG_MS=150 JITTER_MS=60 npm run server
 ```
 
 ## El modelo de tiempo
@@ -70,19 +83,24 @@ frame. El bucle corrige deriva: compara los ticks que *deberían* haber pasado c
 reloj monótono y ejecuta esa diferencia, con un tope de 8 para que un parón no se convierta
 en un pico de cien ticks. Cada 2 ticks serializa el mundo y lo difunde.
 
-**Entrada.** El cliente no simula nada, así que no hay nada que reconciliar. Sella cada
-muestra de entrada con el tick de servidor al que va destinada, adelantándose medio RTT más
-un colchón de 50 ms, y reenvía las últimas muestras en cada paquete. El servidor consume
-una por tick de una cola pequeña; si llega tarde, repite la última en vez de cortar el gas,
-y devuelve en cada instantánea el último tick consumido para que el cliente ajuste su
-adelanto. En pruebas locales la cola nunca se queda vacía (mediana de espera: 0 ticks).
+**Coche propio.** La escena simula su coche a 60 Hz con un acumulador y un tope de 4 pasos
+por frame, sobre un mundo con el circuito y nada más (los coches no chocan entre sí). Su
+tick arranca en el del `welcome` más media ida y vuelta medida, y se ajusta al reloj del
+servidor estirando o encogiendo el paso un 1 % como mucho, nunca a saltos. Cada paso va en
+`in` con su tick (con redundancia) y cada dos, el estado en `st`. El servidor no espera esas
+entradas para nada: lleva la carrera, comprueba lo informado por envolventes (velocidad,
+continuidad, posición, controles, carga, reloj y salida) y, cuando recoloca el coche
+(parrilla, reaparición, infracción), manda un `fix` que la escena aplica sin discutir. El
+código está en `scene/src/own-car.ts`, sin SDK; el contrato, en `docs/contracts/protocol.md`.
 
-**Render.** El cliente dibuja el instante `relojDelServidor - 100 ms`, deliberadamente en el
-pasado: a esa altura ya tiene dos instantáneas que lo rodean, así que **interpola entre dos
-estados conocidos** en vez de adivinar. Si una instantánea se pierde, extrapola con la
-última velocidad conocida, pero solo 250 ms; pasado eso el mundo se queda quieto en lugar de
-irse a un sitio inventado. Los relojes se alinean con ping/pong: el servidor devuelve la
-marca de tiempo del propio cliente, así que el RTT no depende de confiar en el reloj ajeno.
+**Render.** El cliente dibuja los demás coches en el instante `relojDelServidor - 100 ms`,
+deliberadamente en el pasado: a esa altura ya tiene dos instantáneas que lo rodean, así que
+**interpola entre dos estados conocidos** en vez de adivinar. Si una instantánea se pierde,
+extrapola con la última velocidad conocida, pero solo 250 ms; pasado eso el mundo se queda
+quieto en lugar de irse a un sitio inventado. Los relojes se alinean con ping/pong: el
+servidor devuelve la marca de tiempo del propio cliente, así que el RTT no depende de confiar
+en el reloj ajeno. El coche propio se dibuja desde la simulación local, interpolado entre los
+dos últimos pasos fijos.
 
 ## La miniatura
 
@@ -157,7 +175,7 @@ cualquiera que invada la trazada.
 
 El truco del Roadster está en la recta larga del este y funciona así: al entrar en la zona de
 inversión en el aire, el servidor ejecuta un giro guiado de 180° sobre el eje longitudinal y
-pone la escala de gravedad del coche a **−1**. Las ruedas del vehículo de Rapier trazan
+pone la escala de gravedad del coche a **−1**. Las ruedas del vehículo de cannon-es trazan
 rayos siguiendo el *eje «abajo» local del chasis*, así que boca abajo encuentran el techo
 sin ningún caso especial: el coche conduce pegado a la cara inferior de la losa, acelerando,
 y la sigue cuando esa losa desciende. Al salir de la zona la gravedad vuelve a +1 y un giro
@@ -211,35 +229,56 @@ Cambiar de modo es **mudarse de sala**, no un ajuste: la conexión sale de una y
 otra, y recibe un `welcome` nuevo con otro id. Antes el modo era una propiedad de la única
 sala que había, de forma que un jugador se lo cambiaba a todos.
 
-Por eso el número de tick lo reparte el bucle en vez de contarlo cada sala: el cliente
-estampa sus entradas contra el *reloj* (`relojDelServidor / TICK_MS`), así que una sala
-recién creada que empezara a contar en cero vería todas esas entradas decenas de miles de
-ticks en el futuro y las tiraría.
+Por eso el número de tick lo reparte el bucle en vez de contarlo cada sala, y una sala
+recién creada recibe el tick del bucle antes de mandar su primer `welcome`: el reloj del
+coche propio arranca en ese tick más media ida y vuelta y sigue al del servidor, así que una
+sala que empezara a contar en cero dejaría al cliente un millón de ticks atrás (pasó, y lo
+arregló T18).
 
 `GET /health` informa de `rooms` además de `players`.
 
 ## Motor de físicas
 
-Rapier (`@dimforge/rapier3d-compat`) con su `DynamicRayCastVehicleController`. La costura con
-el motor está en `server/src/physics/types.ts`: una interfaz pequeña (chasis, ruedas,
-fuerzas) que `rapier.ts` implementa y detrás de la cual cabe un backend de cannon-es sin
-tocar `car-sim.ts` ni `room.ts`.
+cannon-es con su `RaycastVehicle`, en `shared/physics/` para que servidor y escena ejecuten
+el mismo código. La costura con el motor está en `shared/physics/types.ts`: una interfaz
+pequeña (chasis, ruedas, fuerzas) que `shared/physics/cannon.ts` implementa. Encima,
+`shared/car-controller.ts` convierte las teclas en fuerzas y lleva la batería, y
+`server/src/car-sim.ts` pone las reglas de carrera; ninguno de los dos sabe qué motor hay
+debajo. El reparto y la API están en `docs/contracts/physics.md`.
 
-**Rapier no puede correr en el cliente.** El runtime de escenas de Decentraland es QuickJS
-sin WebAssembly, y `rapier3d-compat` es WASM. Esa restricción es la que empuja a físicas en
-servidor, que de todos modos es lo que quieres para competir.
+**Por qué cannon-es.** Es JavaScript puro, así que la misma simulación corre también en la
+escena, donde el runtime es QuickJS sin WebAssembly. Es la base del modo fantasma: cada
+cliente simula su propio coche (`scene/src/own-car.ts`; un paso cuesta 1 ms en QuickJS con
+el mundo entero de City) y el servidor solo simula los bots y valida lo demás
+(`server/src/reported-car.ts` sobre las envolventes de `server/src/envelopes.ts`).
 
-Tres trampas que costaron depuración y están documentadas en el código:
+Trampas que costaron depuración y están documentadas en `shared/physics/cannon.ts`:
 
-1. **`RigidBodyDesc.setAdditionalMassProperties` se ignora** en silencio (0.14): el cuerpo
-   queda con masa 0 y masa inversa 0, así que las fuerzas no hacen nada. La masa va en el
-   collider con `ColliderDesc.setMassProperties`.
-2. **`RigidBody.addForce` es persistente** entre pasos, no se limpia cada tick. Llamarlo una
-   vez por tick lo integra: la carga aerodinámica crecía hasta cientos de kN, aplastaba la
-   suspensión y frenaba el coche en seco. Las fuerzas por tick se aplican como impulsos
-   (`fuerza × dt`), exacto con paso fijo.
-3. **`maxSuspensionTravel` corto** (0,18 m) clava el muelle contra el tope en cada bache y
-   el controlador inyecta energía: el coche salía disparado en recta llana.
+1. **La amortiguación no es una tasa.** Cannon multiplica la velocidad por
+   `(1 - damping)^dt` y espera una fracción menor que uno; los números del coche son tasas
+   por segundo, y con 3,2 calcula `(-2,2)^(1/60)`, que es NaN y se lleva el mundo entero. Se
+   convierten con `1 - e^-tasa`.
+2. **El motor empuja al revés**: una fuerza positiva mueve la rueda hacia atrás a lo largo del
+   eje delantero del chasis. Se niega.
+3. **No hay desplazamiento del centro de masas.** El origen del cuerpo es el centro de masas
+   y la caja cuelga 0,25 m por encima; las ruedas y la posición que se informa se refieren al
+   centro de la caja, o el coche iría 0,25 m más alto sobre sus ruedas.
+4. **Los rayos de las ruedas lo tocan todo y fallan desde dentro.** `world.rayTest` no
+   filtra y se salta las caras traseras: una rueda encontraba el techo de otro coche o el
+   canto de una barrera, y un rayo que empieza dentro de una caja (donde se solapan dos
+   cuerdas del sacacorchos) no encontraba nada. Los rayos solo ven la pista, y desde dentro
+   cuentan como contacto en el origen.
+5. **La rigidez lateral del neumático está fija a 1** en cannon-es, y el coche está afinado
+   a 0,3: es lo que lo hace derrapar. El vehículo es una subclase con el `updateFriction` de
+   cannon-es aplicando esa rigidez donde la aplica Bullet.
+6. **Sin CCD.** En el fondo del sacacorchos los muelles llegan al tope y la caja toca la
+   cuerda siguiente; con fricción, eso frenaba el coche de 40 m/s a 2. Los 20 cm de abajo de
+   la caja son una placa sin fricción; el resto conserva el agarre, así que un coche de techo
+   sigue frenando.
+7. **Los muelles son más blandos** con los mismos números: con una cuarta parte más de rigidez
+   el coche va a la misma altura en parado, a fondo y con turbo.
+
+Coste: con 4 coches, un tick cuesta unos 0,3 ms por coche en CITY y 0,23 en SKYLINE.
 
 ## Qué está verificado y qué no
 
@@ -250,13 +289,20 @@ Verificado automáticamente:
   14 a 30 m/s. La prueba del techo exige además **aterrizar sobre las ruedas**.
 - **Vuelta completa**: el piloto automático del banco de pruebas da 3 vueltas enteras
   pasando por los 8 controles, incluido el techo invertido.
-- **Rendimiento**: 0,06 ms por tick y coche. Un tick de 8 coches ocupa ~3 % de un núcleo.
+- **Rendimiento**: con 4 coches, 0,2 ms por tick y coche en CITY y 0,16 en SKYLINE (cannon-es
+  es JavaScript; el tope razonable es 0,5). Un tick de 8 coches ocupa ~10 % de un núcleo.
 - **Bucle del servidor**: 0 ticks perdidos en sesiones de minutos.
 - **Red**: 1000 instantáneas en 50 s por cliente (20 Hz exactos), separación media 50,0 ms,
   espera de entrada mediana 0 ticks, 4 clientes simultáneos.
 - **Escena**: compila y pasa el typecheck con el toolchain real; el explorador de escritorio
   de Decentraland la carga, se conecta por WebSocket, entra en la sala, envía entradas y
   recibe instantáneas, sin ningún error de JS en su log.
+- **Validación**: `npm run test:validation`, 56 comprobaciones: vueltas honestas sin una
+  infracción en los dos circuitos, los 36 escenarios de features informados como muestras sin
+  romper ninguna envolvente, cada una de las seis trampas dispara la suya y tres infracciones
+  traen el `fix`, un control adelantado no cuenta, y el `welcome.tick` de una sala nueva. En
+  red con 200 ms de lag y 40 de jitter, cuatro clientes v4 honestos acaban su carrera con 0
+  infracciones y `CHEAT=speed|teleport|clock|charge|cp|jumpstart npm run bot` produce `fix`.
 
 No verificado, hace falta alguien delante del explorador:
 
@@ -272,13 +318,14 @@ hacia la red privada, y el build WASM necesita aislamiento COOP/COEP, que exige 
 que el servidor de previsualización no envía. Para pulsar teclas hay que usar el cliente de
 escritorio, que sí carga la escena sin problemas.)
 
-El piloto automático en red (`npm run bot`) conduce desde instantáneas de 120 ms de
-antigüedad, lo que a 22 m/s son casi 4 m de retraso de dirección, así que va bastante peor
-que el del banco de pruebas offline. Es una limitación de ese piloto, no del juego.
+El piloto automático en red (`npm run bot`) es un cliente v4 de verdad: simula su coche con
+el controlador compartido, manda `in` y `st`, aplica los `fix` y, con `CHEAT=<tipo>`, rompe
+una envolvente a propósito. En el servidor, `LOG_INFRACTIONS=1` imprime cada muestra
+rechazada con su motivo y sus cifras, y `LOG_INPUT=1` lo aceptado y lo rechazado por jugador.
 
 ## Decisiones que conviene conocer
 
-- **Sin conversión de sistema de coordenadas.** Decentraland es zurdo y Rapier diestro, pero
+- **Sin conversión de sistema de coordenadas.** Decentraland es zurdo y cannon-es diestro, pero
   sus matrices de rotación son numéricamente idénticas para el mismo cuaternión y el mismo
   orden de Euler, y el mundo se define una sola vez en un espacio numérico común. Posiciones
   y cuaterniones viajan sin convertir. `shared/math.ts` incluye un port exacto de
@@ -298,7 +345,9 @@ que el del banco de pruebas offline. Es una limitación de ese piloto, no del ju
 ## Panel de administración
 
 `GET /stats` en el servidor devuelve una página con los visitantes únicos y el registro de
-carreras con sus participantes y sus direcciones. Es HTML servido desde el propio servidor,
+carreras con sus participantes. La página es pública y nunca escribe una dirección de wallet
+completa, en ningún sitio del HTML: siempre `0x1234...abcd` (el libro guarda la completa).
+Lo mismo con un nombre de piloto que sea una dirección. Es HTML servido desde el propio servidor,
 sin framework y sin JavaScript más allá de un `meta refresh` de 30 s: es una página que se
 lee, no una que se usa.
 
@@ -322,12 +371,36 @@ Con eso el fichero se escribe tras cada carrera y se lee al arrancar. Sin volume
 
 El registro guarda las últimas 300 carreras; las más viejas se caen por el final.
 
+**Latencia.** Cada participante humano lleva su ping de la carrera: la mediana (lo típico) y
+el percentil 95 (los malos momentos) de los RTT que su cliente midió con los ping/pong de
+sincronización de reloj, uno cada 2 s desde la cuenta atrás. Lo mide el cliente, que ya lo
+necesita para arrancar y mantener su reloj de ticks, y lo manda en cada `ping`; el servidor no lo verifica
+porque falsearlo no da nada.
+
 **Récords.** Encima del registro, una tabla por circuito e intervalo
 (`/stats?track=skyline&range=week`; `range` es `today`, `week`, `month`, `year` o `all`): mejor
 vuelta y mejor carrera por número de vueltas, top 10, un piloto por línea, sin bots. No salen
 del registro de 300 carreras sino de un libro aparte en el mismo `STATS_FILE`: los diez mejores
 de cada día UTC durante un año y los diez mejores de siempre, así que cualquier intervalo se
 calcula exacto al servir la página. `npm run test:stats` lo comprueba con carreras sintéticas.
+El circuito se elige con un desplegable (funciona sin JavaScript) que se rellena del propio
+libro: solo circuitos con marcas en el intervalo, ordenados por carreras completadas, con su
+id tal cual si el código no lo conoce. La página pinta solo los tableros del elegido, porque
+habrá cientos de circuitos (con 300 sintéticos pesa 102 KB).
+
+**Explorador y actividad.** Desde el protocolo v4.1 cada `join` lleva, a título informativo,
+qué explorador usa el cliente (`platform`: desktop, web, mobile, vr) y en qué sistema corre
+(`os`, leído de la cadena de agente). El servidor lo valida contra la lista del contrato y el
+libro guarda, por wallet, el último explorador y un recuento de entradas por plataforma; los
+invitados, que cuentan como un solo visitante, llevan el recuento mezclado. La página lo
+muestra en la columna "Explorer" de la tabla de visitantes ("Desktop", "Web", "Mobile ·
+iPhone", "Mobile · Android", "VR" o "Unknown") y en tarjetas con las wallets que han entrado
+desde cada plataforma. Encima de los records, un gráfico de barras (SVG en línea, sin
+librerías) muestra visitantes únicos y carreras completadas: por día en `today`, `week` y
+`month`, por mes en `year` y `all`. No sale del registro de 300 carreras sino de un rollo por
+día UTC guardado en el mismo `STATS_FILE`, así que "all time" es de verdad todo el tiempo. Un
+`STATS_FILE` anterior se carga tal cual: los visitantes antiguos salen como "Unknown" hasta que
+vuelven a entrar.
 
 ## Panel de administracion
 
@@ -367,7 +440,7 @@ HTTPS y el explorador no es excepción. El permiso `USE_WEBSOCKET` ya está en `
 `Dockerfile` y `captain-definition` están en la raíz del repo, no en `server/`, porque el
 servidor importa `shared/` y el contexto de build tiene que incluir ambos. La imagen compila
 en dos etapas: la primera comprueba tipos y empaqueta todo en un único ESM con esbuild, la
-segunda instala solo `ws` y Rapier. Al contenedor no llega ni el compilador ni el código
+segunda instala solo `ws` y cannon-es. Al contenedor no llega ni el compilador ni el código
 fuente; pesa unos 140 MB.
 
 1. Crea la app en CapRover (por ejemplo `roadster-server`). No necesita volumen persistente:
@@ -380,44 +453,48 @@ fuente; pesa unos 140 MB.
    - **Instance Count: 1**, y no lo subas. La simulación es autoritativa y está en memoria:
      dos instancias son dos carreras distintas detrás de la misma URL, y el balanceador
      repartiría a los jugadores entre ellas.
-3. Despliega desde la raíz del repo. La imagen la construye el servidor de CapRover, así
-   que aquí no hace falta Docker:
+3. Despliega desde la raíz del repo, en un terminal interactivo (la CLI se cae sin TTY). La
+   imagen la construye el servidor de CapRover, así que aquí no hace falta Docker:
 
    ```bash
    caprover login                 # una vez: URL de la máquina y contraseña
-   npm run pack:server            # deja caprover.tar en la raíz
-   caprover deploy -a roadster-server -t caprover.tar
+   npm run deploy:server:dev      # empaqueta y sube a elon-roadster-race-dev
+   npm run deploy:server:prod     # lo mismo a elon-roadster-race, la que juega el público
    ```
 
    `caprover deploy -b <rama>` es la otra vía, pero necesita que esto sea un repositorio git
    con remoto; mientras no lo sea, el tarball es el camino.
-4. Comprueba que vive: `curl https://roadster-server.TU-DOMINIO/health` devuelve
-   `{"ok":true,"engine":"rapier3d","players":0,"tick":…}`. El `HEALTHCHECK` de la imagen pega
+4. Comprueba que vive: `curl https://elon-roadster-race-dev.zeroxwork.com/health` devuelve
+   `{"ok":true,"engine":"cannon-es","players":0,"tick":…}`. El `HEALTHCHECK` de la imagen pega
    a ese mismo endpoint cada 30 s y Swarm reinicia el contenedor si deja de responder.
-5. Apunta la escena ahí: `scene/src/config.ts` → `wss://roadster-server.TU-DOMINIO`, y vuelve
-   a publicar la escena.
+5. La escena ya sabe a qué servidor hablar: `scene/src/config.ts` asocia cada World a su
+   servidor (`lowpol.dcl.eth` al de dev, `xrace.dcl.eth` al de producción). Si un servidor
+   cambia de dominio, se cambia ahí y se vuelve a publicar la escena.
 
 Lo que conviene saber antes de abrirlo al público: no hay autenticación, cualquiera con la
 URL entra, y la sala admite `RACE.maxPlayers` (8) a la vez. El tráfico nunca está ocioso
 —20 instantáneas por segundo por jugador— así que los timeouts de NGINX no cortan nada.
-`caprover logs -a roadster-server` enseña las uniones, salidas y ticks perdidos.
+`caprover logs -a elon-roadster-race-dev` enseña las uniones, salidas y ticks perdidos.
 
 ### 2. La escena, en un World
 
 Ocupa 1024 parcelas (32 x 32, 512 x 512 m), así que el destino es un **World**: en Genesis
-City no hay un bloque libre de ese tamaño, y un World no limita el número de parcelas.
-`scene.json` ya lleva `worldConfiguration: { "name": "lowpol.dcl.eth" }` y el bloque
-`0,0 → 31,31`, que contiene el `0,0` por el que entra el mundo.
+City no hay un bloque libre de ese tamaño, y un World no limita el número de parcelas. Hay
+dos: `lowpol.dcl.eth` es el banco de pruebas y `xrace.dcl.eth` el que juega el público.
+`scene.json` lleva `worldConfiguration: { "name": "lowpol.dcl.eth" }` y el bloque
+`0,0 → 31,31`, que contiene el `0,0` por el que entra el mundo; el script de despliegue
+cambia el nombre solo durante la subida a producción y lo deja como estaba.
 
 ```bash
-cd scene
-npm run deploy -- --multi-scene --target-content https://worlds-content-server.decentraland.org
+npm run deploy:scene:dev       # lowpol.dcl.eth
+npm run deploy:scene:prod      # xrace.dcl.eth
 ```
 
 **Hay 5 minutos para firmar.** El reloj arranca cuando el CLI crea la entidad, antes de
 abrir la pestaña de firma, y el servidor rechaza la subida entera con
 `Deployment was created N secs ago. Max allowed: 300 secs`. Como el empaquetado se come parte
-de esa ventana, conviene construir antes y desplegar con `--skip-build`.
+de esa ventana, el script construye antes (con `--production`: el bundle de desarrollo lleva
+7 MB de mapas de fuentes y la subida falla con `fetch failed`) y despliega con `--skip-build`.
 
 **`--multi-scene` evita el borrado, pero hoy no sirve para tener dos escenas a la vez.** Sin
 el flag, el CLI borra las demás escenas del World aunque las coordenadas no se solapen. Con

@@ -34,4 +34,7 @@ contrato primero (avisando al coordinador) y el código después.
 
 - Nunca commit, push, merge, deploy ni publicación sin que Pablo lo pida. Una sesión en su
   propio worktree solo commitea en su rama cuando su brief lo autoriza.
-- Despliegue: ver `docs/architecture.md`, sección Despliegue.
+- Dos entornos: dev (World `lowpol.dcl.eth`, app `elon-roadster-race-dev`, rama `dev`) y
+  producción (World `xrace.dcl.eth`, app `elon-roadster-race`, rama `main`). Las pruebas van
+  a dev; a producción solo cuando Pablo lo dice expresamente. Ver `docs/architecture.md`,
+  sección Despliegue.

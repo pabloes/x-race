@@ -31,6 +31,8 @@ import { activeTrack } from './active-track'
 import { touch } from './input'
 import { isMobile } from './platform'
 import { getRealm } from '~system/Runtime'
+import { EditorEntry, EditorUi } from './editor/ui'
+import { editor } from './editor/world'
 
 /**
  * What the menu can ask the server to do. `index.ts` fills these in; the UI never
@@ -75,8 +77,8 @@ export type HudState = {
   trackMismatch: boolean
   /** Host of the race server this run picked, so it is never a guess which one you are on. */
   serverHost: string
-  /** Measurement line from the cannon spike; empty when it is not running. */
-  spike: string
+  /** Our own car's simulation figures, in preview only (see `index.ts`); empty otherwise. */
+  simDiag: string
   /** Every car on track, for the minimap. */
   blips: { id: number; x: number; z: number; mine: boolean }[]
   /** Where the next checkpoint is, so the map answers "where do I go now". */
@@ -147,7 +149,7 @@ export const hud: HudState = {
   extrapolationMs: 0,
   trackMismatch: false,
   serverHost: '',
-  spike: '',
+  simDiag: '',
   blips: [],
   nextCheckpoint: null,
   phase: 'lobby',
@@ -1884,8 +1886,8 @@ function ConnectionPill() {
   }
   return (
     <UiEntity uiTransform={{ flexDirection: 'column', alignItems: 'flex-end' }}>
-      {hud.spike !== '' ? (
-        <Label value={hud.spike} fontSize={11} color={CAPTION} textAlign="middle-right" textWrap="nowrap" />
+      {hud.simDiag !== '' ? (
+        <Label value={hud.simDiag} fontSize={11} color={CAPTION} textAlign="middle-right" textWrap="nowrap" />
       ) : null}
       {/* The host is worth a line where you set a race up, or when the connection fails. */}
       {(hud.phase === 'lobby' || bad) && hud.serverHost !== '' ? (
@@ -2129,6 +2131,12 @@ function MobileControls() {
   )
 }
 
+/**
+ * The in-world track editor (Codex, 2026-10-26) has no entry point until its UX is designed:
+ * its button sat under Skip and a spectator pressed it by mistake. The module stays, dormant.
+ */
+const TRACK_EDITOR = false
+
 function Hud() {
   screen = screenLayout()
   return (
@@ -2152,12 +2160,13 @@ function Hud() {
       <WayBackArrow />
       <Toast />
       <LeaveConfirmation />
+      {TRACK_EDITOR && hud.phase === 'lobby' && <EditorEntry />}
     </UiEntity>
   )
 }
 
 export function setupUi(): void {
-  ReactEcsRenderer.setUiRenderer(Hud, { virtualWidth: VIRTUAL_WIDTH, virtualHeight: VIRTUAL_HEIGHT })
+  ReactEcsRenderer.setUiRenderer(() => editor.open ? <EditorUi /> : <Hud />, { virtualWidth: VIRTUAL_WIDTH, virtualHeight: VIRTUAL_HEIGHT })
   // Asked once: preview adds LOCAL TOOLS at the top right, and the right column moves under it.
   void getRealm({})
     .then(({ realmInfo }) => {

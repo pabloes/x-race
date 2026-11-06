@@ -5,30 +5,23 @@
  * Responsibilities here:
  *  - connect, with backoff, and re-join automatically after a drop
  *  - keep a clock estimate against the server via ping/pong, which is what lets the
- *    snapshot buffer know which server instant to render
- *  - stamp inputs with the server tick they are meant for and resend the tail of the
- *    stream so one lost packet never leaves the server with nothing to apply
+ *    snapshot buffer know which server instant to render, and what our own car's tick
+ *    clock is held to (see `own-car.ts`, which also decides what goes out on every step)
+ *  - hand the welcome and every `fix` to whoever simulates our car
  */
 
-import {
-  INPUT_LEAD_CUSHION_MS,
-  INPUT_MS,
-  INPUT_REDUNDANCY,
-  NET,
-  TICK_MS
-} from '../../../shared/constants'
-import { clamp } from '../../../shared/math'
+import { NET } from '../../../shared/constants'
 import {
   parseServerMessage,
   type ClientMessage,
   type GameEvent,
-  type Input,
   type PlayerInfo,
   type RaceMode,
-  type Standing,
-  type WireInput
+  type ServerMessage,
+  type Standing
 } from '../../../shared/protocol'
 import { isTrackId, trackById, trackFingerprint, type TrackId } from '../../../shared/tracks'
+import { clientInfo } from '../platform'
 import { SnapshotBuffer } from './snapshot-buffer'
 
 export type ConnectionStatus = 'connecting' | 'connected' | 'offline'
@@ -37,6 +30,10 @@ export type Handlers = {
   onEvents(events: GameEvent[]): void
   onPlayers(players: PlayerInfo[]): void
   onStandings(standings: Standing[]): void
+  /** Joined (or re-joined): `tick` is the server's tick when it sent the welcome. */
+  onWelcome(tick: number): void
+  /** The server moved our own car. */
+  onFix(fix: Extract<ServerMessage, { t: 'fix' }>): void
 }
 
 const RECONNECT_DELAYS_MS = [500, 1000, 2000, 4000, 8000]
@@ -63,12 +60,9 @@ export class Connection {
   private rttSamples = 0
   private pingId = 1
   private pendingPings = new Map<number, number>()
-  private unsentSince = 0
   private sincePing = 0
   private sinceReconnect = 0
   private attempts = 0
-  private queue: Input[] = []
-  private currentBits = 0
 
   constructor(private readonly handlers: Handlers) {}
 
@@ -88,7 +82,9 @@ export class Connection {
         this.status = 'connected'
         this.attempts = 0
         this.lastError = ''
-        this.send({ t: 'join', v: NET.protocolVersion, ...this.identity })
+        // Read at send time, not at construction: the explorer answers what it is a moment
+        // after startup, and a re-join after a drop should carry the real answer.
+        this.send({ t: 'join', v: NET.protocolVersion, ...this.identity, client: clientInfo() })
         // Ping on the next update, which is the first moment a real timestamp exists.
         // Pinging from here used to pass 0 as the send time, so the first round-trip
         // sample came out as the entire scene uptime; that poisoned the clock offset,
@@ -114,19 +110,14 @@ export class Connection {
     this.playerId = -1
     this.socket = null
     this.sinceReconnect = 0
-    this.queue = []
     this.pendingPings.clear()
   }
 
-  private send(message: ClientMessage): void {
+  /** Sends now if the socket is open; dropped otherwise, as nothing here is worth queueing. */
+  send(message: ClientMessage): void {
     const socket = this.socket
     if (!socket || socket.readyState !== 1) return
     socket.send(JSON.stringify(message))
-  }
-
-  /** Current input state, set every frame by the input system. */
-  setInput(bits: number): void {
-    this.currentBits = bits
   }
 
   requestRespawn(): void {
@@ -172,6 +163,11 @@ export class Connection {
     return this.rtt
   }
 
+  /** True once a pong has measured the link: before that the clock ignores the latency. */
+  get clockSynced(): boolean {
+    return this.rttSamples > 0
+  }
+
   /** Server clock estimate for right now. */
   serverNow(localNow: number): number {
     return localNow + this.clockOffset
@@ -199,36 +195,18 @@ export class Connection {
       this.sincePing = 0
       this.ping(localNow)
     }
-
-    this.unsentSince += ms
-    if (this.unsentSince >= INPUT_MS && this.playerId >= 0) {
-      this.unsentSince = 0
-      this.pushInputs(localNow)
-    }
   }
 
   private ping(localNow: number): void {
     const id = this.pingId++
     this.pendingPings.set(id, localNow)
-    this.send({ t: 'ping', id, clientTime: localNow })
-  }
-
-  /**
-   * Stamps one input sample per server tick since the last send and transmits the last
-   * few sends together. The stamp is deliberately ahead of the server's current tick by
-   * half the round trip plus a jitter cushion, so the packet lands before the server
-   * reaches that tick and the server never has to hold a stale input.
-   */
-  private pushInputs(localNow: number): void {
-    const lead = clamp(Math.ceil((this.rtt / 2 + INPUT_LEAD_CUSHION_MS) / TICK_MS), 2, 20)
-    const baseTick = Math.floor(this.serverNow(localNow) / TICK_MS) + lead
-    const samples = Math.max(1, Math.round(INPUT_MS / TICK_MS))
-    for (let i = 0; i < samples; i++) this.queue.push({ tick: baseTick + i, bits: this.currentBits })
-    const keep = samples * INPUT_REDUNDANCY
-    if (this.queue.length > keep) this.queue = this.queue.slice(-keep)
-    const payload: WireInput[] = []
-    for (const input of this.queue) payload.push([input.tick, input.bits])
-    this.send({ t: 'in', i: payload })
+    // The round trip measured so far rides along, for the server's stats page; there is
+    // nothing to report before the first pong.
+    this.send(
+      this.rttSamples > 0
+        ? { t: 'ping', id, clientTime: localNow, rtt: Math.round(this.rtt) }
+        : { t: 'ping', id, clientTime: localNow }
+    )
   }
 
   private onMessage(raw: string): void {
@@ -246,12 +224,18 @@ export class Connection {
         }
         // An older server sends no list at all, which is a mismatch in itself.
         if (message.tracks === undefined) this.trackMismatch = true
-        // Rough estimate ignoring latency; the first pong refines it a frame later.
-        this.clockOffset = message.now - this.lastLocalNow
+        // Rough estimate; the first pong refines it a frame later. On a re-join the round
+        // trip is already known, and leaving it out would put our car's tick clock half a
+        // round trip behind the server until the next pong.
+        this.clockOffset = message.now + (this.rttSamples > 0 ? this.rtt / 2 : 0) - this.lastLocalNow
         this.buffer.setClock(this.clockOffset, this.rtt)
+        this.handlers.onWelcome(message.tick)
+        break
+      case 'fix':
+        this.handlers.onFix(message)
         break
       case 's':
-        this.buffer.push(message.tick, message.now, message.cars, message.race)
+        this.buffer.push(message.tick, message.now, message.cars, message.race, Date.now())
         break
       case 'pong': {
         const sentAt = this.pendingPings.get(message.id)
@@ -260,7 +244,7 @@ export class Connection {
         // The pong carries back our own timestamp, so the round trip needs no shared clock.
         const sample = this.lastLocalNow - sentAt
         // A sample this large is not a round trip, it is a bad clock. Drop it rather than
-        // letting it drag the offset — and with it every input stamp — off the rails.
+        // letting it drag the offset — and with it our car's tick clock — off the rails.
         if (sample < 0 || sample > 5000) break
         this.rtt = this.rttSamples === 0 ? sample : this.rtt * 0.8 + sample * 0.2
         this.rttSamples++

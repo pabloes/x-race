@@ -1,36 +1,41 @@
 /**
  * Scene entry point.
  *
- * The client's whole job is: read input, ship it to the server, and draw the world the
- * server reports. It runs no physics of its own, so there is no divergence to reconcile —
- * what every player sees is the same authoritative simulation, just rendered
- * INTERPOLATION_DELAY_MS in the past so it can always interpolate rather than guess.
+ * The client simulates its own car (protocol v4, `own-car.ts`): read the keys, step the
+ * car on the shared physics at 60 Hz, draw it at once and report it to the server, which
+ * keeps the race and corrects the car with a `fix` when it has to. Every other car, bots
+ * included, is the server's, drawn INTERPOLATION_DELAY_MS in the past so it can always be
+ * interpolated rather than guessed. Cars do not collide, so the two never have to agree.
  *
  * One system per frame:
- *  1. advance the local clock and the connection (input send, ping, reconnect)
- *  2. sample every car from the snapshot buffer at the render instant and draw it
+ *  1. advance the local clock and the connection (ping, reconnect), then our car
+ *  2. sample every other car from the snapshot buffer at the render instant, put ours in
+ *     from the local simulation, and draw them all
  *  3. keep the chase camera on our own car and refresh the HUD
  */
 
 import { engine } from '@dcl/sdk/ecs'
-import { SNAPSHOT_RATE, TICK_RATE } from '../../shared/constants'
+import { getRealm } from '~system/Runtime'
+import { SNAPSHOT_RATE, TICK_MS, TICK_RATE } from '../../shared/constants'
 import { vlen, yawDegrees } from '../../shared/math'
 import { CarFlag, InputBit, type GameEvent, type PlayerInfo, type Standing } from '../../shared/protocol'
 import { isTrackId, trackById } from '../../shared/tracks'
 import { activeCheckpoints, activeTrack, setActiveTrack } from './active-track'
 import { cheer, forgetMissing, updateCarAudio } from './audio'
-import { carRoot, dropMissing, parkCar, renderCar, setDriverNames } from './car'
+import { carRoot, dropMissing, parkCar, renderCar, renderGhost, setDriverNames } from './car'
 import { updateSkidmarks } from './skidmarks'
 import { detach, follow } from './camera'
 import { updateFlyover } from './cinematic'
 import { playerIdentity, serverUrl } from './config'
 import { dropBoost, readInputBits, respawnPressed } from './input'
 import { Connection } from './net/connection'
-import { SPIKE_CANNON, startCannonSpike } from './spike-cannon'
+import type { SampledCar } from './net/snapshot-buffer'
+import { EMULATE_FIX, FixEmulator, FrameClock, OwnCar, SHOW_SERVER_GHOST } from './own-car'
 import { detectPlatform } from './platform'
 import { setDecorFocus } from './decor'
 import { buildTrack, clearTrack } from './track-render'
 import { hud, menu, setupUi } from './ui'
+import { clearEditorWorld, drawEditorWorld, editor } from './editor/world'
 
 /**
  * What the speedometer multiplies the real speed by.
@@ -42,16 +47,31 @@ import { hud, menu, setupUi } from './ui'
  */
 const SPEEDO_EXAGGERATION = 1.5
 
-/** Monotonic scene clock in ms, accumulated from frame deltas. */
+/**
+ * Monotonic scene clock in ms, accumulated from wall-clock frame times: the ping clock,
+ * our car's ticks and the render instant of every other car all hang off it.
+ */
 let localNow = 0
+const frameClock = new FrameClock()
 let players: PlayerInfo[] = []
 /** This frame's own input bits, kept for the sounds that have no flag on the wire. */
 let inputBits = 0
+/** Whether this is a preview, which is where the simulation's diagnostic line shows. */
+let preview = false
+/** Seconds since the diagnostic line was last written. */
+let sinceDiag = 0
+const fixEmulator = new FixEmulator()
 const connection = new Connection({
   onEvents: handleEvents,
+  onWelcome: (tick) => {
+    ownCar.onWelcome(tick)
+    fixEmulator.reset()
+  },
+  onFix: (fix) => ownCar.onFix(fix),
   onPlayers: (list) => {
     players = list
     const me = list.find((p) => p.id === connection.playerId)
+    if (editor.open && me && !me.spectator) connection.spectate(true)
     hud.spectator = me?.spectator === true
     // The lobby card's roster: everyone who would drive, bots included, and who is ready.
     const drivers = list.filter((p) => !p.spectator)
@@ -64,6 +84,7 @@ const connection = new Connection({
     hud.standings = list
   }
 })
+const ownCar = new OwnCar((message) => connection.send(message))
 
 function toast(message: string, ms = 2200): void {
   hud.toast = message
@@ -125,17 +146,68 @@ function podiumText(standings: Standing[]): string {
   return winner ? `WINNER: ${winner.name}` : 'RACE OVER'
 }
 
-function netSystem(dt: number): void {
+function netSystem(engineDt: number): void {
+  // Wall-clock time from here on: the explorer clips its `dt` after a stall, and summing
+  // that put the whole client behind real time (see `FrameClock`).
+  const dt = frameClock.frame(engineDt)
   localNow += dt * 1000
   connection.update(dt, localNow)
-  inputBits = readInputBits(dt)
-  connection.setInput(inputBits)
-  if (respawnPressed()) connection.requestRespawn()
+  inputBits = editor.open ? 0 : readInputBits(dt)
+  if (!editor.open && respawnPressed()) connection.requestRespawn()
+
+  // Our car, on the newest snapshot rather than the delayed render: the phase, the room's
+  // circuit and our race flags are wanted as soon as they are known.
+  const snapshot = connection.buffer.latest()
+  const own = snapshot?.cars.get(connection.playerId)
+  if (EMULATE_FIX && snapshot) {
+    const fix = fixEmulator.observe(snapshot.tick, snapshot.race.phase, own)
+    if (fix) ownCar.onFix(fix)
+  }
+  const race = snapshot?.race
+  ownCar.update({
+    dt,
+    bits: inputBits,
+    active: connection.playerId >= 0 && own !== undefined && !editor.open,
+    phase: race?.phase ?? 'lobby',
+    // The GO lands on a server tick the countdown already tells us, and our tick runs on
+    // the server's clock: starting on it rather than on the `go` event, half a round trip
+    // later, starts us with everyone else.
+    goTick: snapshot && race?.phase === 'countdown' ? snapshot.tick + Math.ceil(race.phaseMs / TICK_MS) : null,
+    track: race && isTrackId(race.track) ? trackById(race.track) : activeTrack(),
+    serverTick: connection.clockSynced ? connection.serverNow(localNow) / TICK_MS : null,
+    tickFloor: connection.buffer.tickFloor(Date.now()),
+    rttMs: connection.clockSynced ? connection.roundTripMs : null,
+    serverFlags: own?.flags ?? 0
+  })
+}
+
+/**
+ * Our car as drawn this frame: the local simulation's physical half, and the race half of
+ * our entry in the newest snapshot (lap, checkpoint, rank, score, `Finished`). Null while
+ * there is no local car to draw, and then the server's copy stands in.
+ */
+function ownSample(): SampledCar | null {
+  const pose = ownCar.sample()
+  if (pose === null) return null
+  const entry = connection.buffer.latest()?.cars.get(connection.playerId)
+  return {
+    ...pose,
+    id: connection.playerId,
+    flags: pose.flags | ((entry?.flags ?? 0) & CarFlag.Finished),
+    lap: entry?.lap ?? 0,
+    cp: entry?.cp ?? -1,
+    rank: entry?.rank ?? 1,
+    score: entry?.score ?? 0,
+    extrapolated: false
+  }
 }
 
 function renderSystem(dt: number): void {
-  // The local car is sampled on a much shorter delay than the rest; see the buffer.
-  const cars = connection.buffer.sample(localNow, connection.playerId)
+  if (editor.open) return
+  const cars = connection.buffer.sample(localNow)
+  const local = ownSample()
+  if (local) cars.set(local.id, local)
+  renderGhost(SHOW_SERVER_GHOST && local ? (connection.buffer.latest()?.cars.get(local.id) ?? null) : null)
   const braking = (inputBits & (InputBit.Brake | InputBit.Handbrake)) !== 0
   hud.boostRequested = (inputBits & InputBit.Boost) !== 0
   for (const [, car] of cars) {
@@ -212,6 +284,17 @@ function hudSystem(dt: number): void {
   hud.snapshotGapMs = connection.buffer.lastGapMs
   hud.trackMismatch = connection.trackMismatch
   hud.extrapolationMs = connection.buffer.extrapolatingMs
+  sinceDiag += dt
+  if (preview && sinceDiag >= 1) {
+    sinceDiag = 0
+    const s = ownCar.takeStats()
+    const sign = (v: number) => (v >= 0 ? '+' : '')
+    hud.simDiag =
+      `own sim ${s.msPerStep.toFixed(2)} ms/step (worst ${s.worstMs}) · skipped ${s.skipped} · ` +
+      `wall/dt ${frameClock.takeRatio().toFixed(2)} · ` +
+      `drift ${sign(s.drift)}${(s.drift * 100).toFixed(2)}% (${sign(s.tickError)}${s.tickError.toFixed(1)} ticks) · ` +
+      `fix grid ${s.fixes.grid} respawn ${s.fixes.respawn} envelope ${s.fixes.envelope}`
+  }
   hud.statusText =
     connection.status === 'offline'
       ? `offline — ${connection.lastError || 'reconnecting'}`
@@ -224,7 +307,7 @@ function hudSystem(dt: number): void {
     // id rather than on the `track` event, so a player who joins after the switch, or
     // misses the event, still ends up on the circuit the room is racing on.
     const displayedTrack = race.phase === 'lobby' ? hud.myVote ?? race.track : race.track
-    if (isTrackId(displayedTrack) && setActiveTrack(displayedTrack)) {
+    if (!editor.open && isTrackId(displayedTrack) && setActiveTrack(displayedTrack)) {
       clearTrack()
       buildTrack(activeTrack())
       hud.checkpoints = activeTrack().checkpointCount
@@ -267,11 +350,13 @@ export function main(): void {
   // track. On the far side of the straight from the grandstands, which hid both. On the
   // gravel plane, which sits a centimetre up, so the wheels rest on it rather than in it.
   parkCar({ x: 255.5, y: 0.66, z: 72.5 }, 265)
-  // Measurement only, on the cannon-prediction branch: see spike-cannon.ts. Off unless
-  // it is being read, because a cannon world stepping in the scene thread is exactly the
-  // sort of thing that makes the car feel late while you are trying to judge the car.
-  if (SPIKE_CANNON) startCannonSpike()
   setupUi()
+  // The diagnostic line is for whoever is running a preview, not for players.
+  void getRealm({})
+    .then(({ realmInfo }) => {
+      preview = realmInfo?.isPreview === true
+    })
+    .catch(() => {})
   // The top bar only ever asks; the room decides, and the next snapshot tells us what it
   // decided. Nothing here mutates the local settings optimistically.
   menu.setMode = (mode) => connection.setMode(mode)
@@ -291,6 +376,32 @@ export function main(): void {
   menu.leaveRace = () => connection.leaveRace()
   menu.setSpectator = (on) => connection.spectate(on)
 
+  let editorWasSpectator = false
+  let editorWasReady = false
+  editor.openEditor = () => {
+    if (editor.open || hud.phase !== 'lobby') return
+    editorWasSpectator = hud.spectator
+    editorWasReady = players.find((p) => p.id === connection.playerId)?.ready ?? true
+    connection.spectate(true)
+    dropBoost()
+    updateFlyover(false, false, activeTrack(), 0)
+    detach()
+    clearTrack()
+    dropMissing(new Map())
+    forgetMissing(new Map())
+    editor.open = true
+    drawEditorWorld()
+  }
+  editor.closeEditor = () => {
+    clearEditorWorld()
+    editor.open = false
+    buildTrack(activeTrack())
+    if (hud.phase === 'lobby') {
+      connection.spectate(editorWasSpectator)
+      connection.setReady(editorWasReady)
+    }
+  }
+
   // The realm has to be asked before the first socket is opened, so the connection starts
   // one turn of the event loop later than everything else. The HUD already says
   // "connecting to race server…" until the welcome lands, so there is nothing to hide.
@@ -308,5 +419,7 @@ export function main(): void {
   engine.addSystem(renderSystem, 100)
   engine.addSystem(hudSystem, 50)
 
-  console.log(`[roadster] client up — rendering ${TICK_RATE} Hz simulation from ${SNAPSHOT_RATE} Hz snapshots`)
+  console.log(
+    `[roadster] client up — own car simulated at ${TICK_RATE} Hz, the rest drawn from ${SNAPSHOT_RATE} Hz snapshots`
+  )
 }

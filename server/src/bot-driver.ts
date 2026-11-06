@@ -13,8 +13,14 @@
 import { CAR, CHARGE, TICK_MS } from '../../shared/constants'
 import { clamp, quatConjugate, quatRotate, vdot, type Vec3 } from '../../shared/math'
 import { InputBit } from '../../shared/protocol'
+import type { Vehicle } from '../../shared/physics/types'
 import type { PathPoint } from '../../shared/tracks'
-import type { CarSim } from './car-sim'
+
+/**
+ * What a bot needs of the car it drives: a bot's `CarSim` in the room, or the car a headless
+ * test client simulates for itself (`sim-client.ts`).
+ */
+export type DrivenCar = { readonly vehicle: Vehicle; readonly charge: number; requestRespawn(): void }
 
 /** Lateral acceleration a bot is willing to ask of the tyres, and what it can shed braking. */
 const CORNERING = 9.5
@@ -128,7 +134,7 @@ export class BotDriver {
   }
 
   /** Called once per tick before the car is simulated. */
-  think(car: CarSim): number {
+  think(car: DrivenCar): number {
     const v = car.vehicle
     const pos = v.position()
     const inverseRot = quatConjugate(v.rotation())

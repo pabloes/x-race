@@ -21,6 +21,34 @@ al empezar y al terminar; el coordinador integra.
 | T13 | UI nueva según `docs/design/ui/mockup/`: logo PNG fiel a la referencia, paneles 9-slice, lobby lateral con carrusel de voto, HUD por fase, controles plegables (sin rótulo de intro) | UI | Opus 5.5 | T3, T9 | hecho salvo visual (79a2310 lobby y HUD, b3f472d assets; 5867515 integra sad-benz y cinematics; ajustes de Pablo: zonas seguras d3e7e81, HUD mínimo 95b7714, cuenta atrás 10 s 93d671e, paddock al norte 5c57692; textos en inglés en curso). Rama de integración actual | claude/ui-restyle-b5faed |
 | T15 | Físicas: turbo en el aire (impulso longitudinal con gasto de carga) y barreras sólidas generadas en `shared/` con collider en servidor, con solape en juntas y escenarios de roce | Mapa 2 | Opus 5.5 | T13 | hecho salvo visual (6739c52 turbo en el aire: 16 kN, tope 44 m/s, +14 m de salto; ab6a616 barreras: una caja por recta y pocas por curva, fricción 0, sin solape, embudos de 5 m; city 211 y skyline 93 colisionadores, 0,08 ms por coche). Integrado en main | main |
 | T14 | Flujo nuevo de cámara: vuelo en bucle por el circuito mientras el lobby está abierto, START transiciona 1 s al coche y arranca el countdown; se elimina la fase `intro` del servidor. Causa raíz del fallo: `scene/src/cinematic.ts` no se integró en edd3e03 | Cinemáticas | Sonnet 5.5 | T9, T5 | hecho salvo visual (7d9f040 servidor y shared, 6385490 cliente; verificado por el coordinador: build y 13/13). Rama de integración actual | claude/cinematics-df5088 |
+| T19 | cannon-es único motor en el servidor: paridad (anclajes al centro de la caja, rayos de rueda solo contra pista, rigidez lateral 0,3, placa sin fricción bajo el chasis, muelles +25 %) y borrado del motor viejo con todas sus menciones | Mapa 2 | Opus 5.5 | T15 | hecho (af1b113; integrado en dev 158ad85: City 17/17, Skyline 19/19, vueltas dentro del 1 %). Pendiente conocido: con 4 bots, 1 a 2 reapariciones por carrera en choques múltiples | claude/cannon-only |
+| T20 | Dos entornos dev y producción, ping por piloto en `/stats` (mediana y p95), lag simulado `LAG_MS`/`JITTER_MS`, `START=1` en bots, editor modular de Codex commiteado | Coordinador | Fable 5.1 | — | hecho (7d30ff8 en dev); falta crear la app dev en CapRover y publicar las dos escenas | dev |
+| T16 | Vehículo compartido: motor en `shared/physics/`, controlador del coche en `shared/car-controller.ts`, reglas de carrera en `server/src/car-sim.ts`, paridad exacta, spike real en QuickJS, contrato `physics.md` | S1 shared-vehicle | Opus 5.5 | T19 | hecho (2b10e7e; integrado en dev e1da368; verificado por el coordinador: typecheck, City 17/17, Skyline 19/19, harness idéntico a dev, decor, stats, 4 bots). Medido en QuickJS: City 1.0 ms por paso, 6 % de CPU (ver `physics.md`) | claude/shared-vehicle-d06f66 |
+| T17 | Cliente simula: bucle fijo a 60 Hz en la escena, coche propio simulado en local y dibujado al instante, entradas por tick local, `st` a 30 Hz, `fix` del servidor, los demás como fantasmas | S2 client-sim | Opus 5.5 | T16, medición en QuickJS (hecha: 1,0 ms por paso) | hecho salvo visual (662bcf0 y f60c7b1; integrado en dev e050d57. Primera prueba de Pablo: la escena iba a cámara lenta porque el reloj usaba el `dt` del explorador y descartaba pasos; arreglado en 42c2b44 y 73ff10f: reloj de pared, saltos hacia delante a la cota de las instantáneas, integrado en dev afe6d7d). Pendiente la segunda prueba en el explorador | claude/client-sim-fd364e |
+| T18 | Servidor valida: coche reportado para humanos, seis envolventes, `fix` (grid, respawn, envelope), sellado de controles y tiempos por ticks del cliente, libro de carga, records solo sin infracciones, cliente de pruebas v4 con trampas y `test:validation` | S3 server-validate | Opus 5.5 | T16, contrato v4 (la parte de `shared/` está en dev c7d2f9c) | en revisión (39cf0e2, solo `server/` y `test:validation` en el package.json raíz; verificado por el coordinador: typecheck, City 17/17, Skyline 19/19, harness idéntico a dev, validation, stats, decor; por red con 200 ms y 40 de jitter: 4 clientes honestos acaban su carrera con 0 infracciones, `CHEAT=speed` 105 fix y `CHEAT=jumpstart` 6 fix). Integrado en dev 1de1bf3, con las mismas pruebas en verde allí. Regla 6 como ventana de ticks, controles en huecos y espera de teclas en 100 ms: d3950e4, integrado en dev b3bbf6e (validation 62/62) | claude/server-validate-fca469 |
+| T21 | Stats v4.1: explorador por visitante, rollo por día y gráfico de visitantes y carreras; wallets acortadas (`0x1234...abcd`) en todo el HTML; selector de circuito que escala a cientos | S4 stats | Sonnet 5.5 | T20 | hecho (a3c4beb y 52c2bd0; verificado por el coordinador: typecheck, test:stats 73/73, features, página en vivo sin direcciones completas) | worktree-stats-platform |
+
+## Decisiones tomadas (31/10/2026)
+
+- El editor de circuitos en el mundo (Codex, 26/10) no tiene entrada en el juego hasta que
+  se diseñe su UX: su botón estaba bajo el de saltar y un espectador lo pulsaba sin querer.
+  El módulo sigue en `scene/src/editor/`, apagado por `TRACK_EDITOR` en `ui.tsx`.
+
+## Decisiones tomadas (29 y 30/10/2026)
+
+- Dos entornos: dev es `lowpol.dcl.eth` con la app `elon-roadster-race-dev` (rama `dev`);
+  producción es `xrace.dcl.eth` con la app `elon-roadster-race` (rama `main`). Producción no se
+  toca hasta que lo mismo se haya visto bien en dev.
+- cannon-es es el único motor, también para el cliente: la escena es QuickJS sin WASM. Motor
+  propio descartado por ahora; `shared/physics/` queda detrás de una interfaz estrecha por si
+  algún día se sustituye.
+- Modo carrera "tipo Trackmania": sin colisiones entre coches; cada cliente simula su coche; el
+  servidor valida por envolventes (v1), sella controles, coloca reapariciones y simula solo los
+  bots. La validación por replay con tolerancia (v2) se hará solo si los records lo piden.
+- Modo bola, tipo Rocket League con el Roadster y un imán en el morro, después del modo
+  fantasma; documento de diseño antes de código.
+- Modelo de coche "caja pegajosa" (adherencia según la normal local de la superficie),
+  aceptado para loops, tubos y techos; coincide con el catálogo v2 del editor modular.
 
 ## Decisiones tomadas (22/10/2026)
 
