@@ -9,9 +9,9 @@
 
 | | |
 |---|---|
-| Public experience title | ELON RACE — IP & [Content Policy](https://decentraland.org/content/) status: owner declaration: ELON is a person's first name, not a trademark, so we expect no conflict; we use a model car inspired by the Tesla Roadster, but Tesla is not mentioned in the game |
+| Public experience title | ELON RACE — IP & [Content Policy](https://decentraland.org/content/) status: owner declaration: ELON is a person's first name, not a trademark, so we expect no conflict; alternative name: xRace; we use a model car inspired by the Tesla Roadster, but Tesla is not mentioned in the game |
 | Deployment target | World `xrace.dcl.eth` |
-| Studio / team name | ZEROxWORK.com |
+| Studio / team name | Individual (ZEROxWORK.com) |
 | Date | 2026-11-05 |
 | Contact (Discord + email) | discord: pablo_est · estornut@gmail.com |
 
