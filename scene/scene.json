@@ -3,7 +3,7 @@
   "runtimeVersion": "7",
   "display": {
     "title": "ELON RACE",
-    "description": "Race game with rewards and multiplayer mode inspired in the new Tesla Roadster. Multiplayer stunt racing with launch ramp, cold-gas thrusters and inverted ceiling run. Race bots solo or line up against other drivers.",
+    "description": "Roadster race game with rewards and multiplayer mode. Multiplayer stunt racing with launch ramp, cold-gas thrusters and inverted ceiling run. Race bots solo or line up against other drivers.",
     "navmapThumbnail": "images/key-art.png",
     "favicon": "favicon_asset"
   },
